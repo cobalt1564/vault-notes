@@ -87,6 +87,15 @@ const PASS = 'lamp river cactus violin orbit mango';
   await page.click('#backup-btn'); await toast('Backup file is up to date'); assert(await page.isHidden('#backup-btn'));
   step('if the browser asks for permission again, a "Resume backup" button appears and one click continues');
 
+  // with nothing changed the file is left alone, however often a backup is asked for; a real change is written
+  const stamp = () => page.evaluate(async () => (await (await S.vault.autoBackup.dir.getFileHandle(S.vault.autoBackup.file)).getFile()).lastModified);
+  const s1 = await stamp(); await new Promise(r => setTimeout(r, 1100));
+  assert.deepStrictEqual(await page.evaluate(async () => { const out = []; for (let i = 0; i < 4; i++) { S.backupDirty = true; out.push(await runBackup(false)); } return out; }), [true, true, true, true]);
+  assert.strictEqual(await stamp(), s1, 'an unchanged vault does not rewrite its backup file');
+  await page.fill('#ed-body', 'a real change after the quiet spell'); await saved(); await page.evaluate(async () => { S.backupDirty = true; await runBackup(false); });
+  assert((await stamp()) > s1, 'a changed vault does');
+  step('the backup file is only rewritten when the vault has actually changed');
+
   // turning it off stops writing and leaves the files alone
   await page.click('#settings'); await page.click('#set-aboff'); await toast('turned off');
   const before = await files(); await page.fill('#ed-body', 'not backed up automatically any more'); await saved(); await new Promise(r => setTimeout(r, 10000));

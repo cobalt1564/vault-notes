@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-FUsFrFbClOBAEhEpfx3EvvkFa70G5WwrBOqq1IxVEmU=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-zHOcOPwKREIrUj5jcPosMvV13ygz2qjS/LTBoT0w8PA=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-FUsFrFbClOBAEhEpfx3EvvkFa70G5WwrBOqq1IxVEmU=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-YpiVtTMn+qaVE2rTeCtMWAAXc40vHCAuud0XrGUSrkg=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -1590,7 +1590,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.20.0';
+const APP_VERSION = '0.20.1';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -2464,6 +2464,10 @@ async function openSettings() {
     let dir;
     try { dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'vault-notes-backup' }); }
     catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
+    // Folder-syncing software (Dropbox, OneDrive, iCloud Drive, Google Drive) can keep a numbered copy every time the file is rewritten.
+    let synced = /dropbox|onedrive|icloud|google ?drive|my ?drive|\bbox\b|sync/i.test(dir.name);
+    if (!synced) { for (const marker of ['.dropbox', '.dropbox.cache', 'desktop.ini.dropbox']) { try { await dir.getFileHandle(marker); synced = true; } catch (e) { try { await dir.getDirectoryHandle(marker); synced = true; } catch (x) {} } } }
+    if (synced && !await confirmBox('That looks like a synced folder', 'Dropbox, OneDrive and similar services can keep an extra numbered copy, "(1)", "(2)" and so on, each time this file is rewritten, and it is rewritten after every change. A plain folder on this computer avoids that. If this vault already syncs through Dropbox, a backup file inside Dropbox adds little anyway.', 'Use this folder anyway', true)) return;
     v.autoBackup = { dir, file: 'vault-notes-' + slug(v.name) + '-backup.json', last: 0, day: '', err: '', need: false };
     await Store.putVault(v); S.backupDirty = true;
     return (await runBackup(true)) ? toast('Backup file written to "' + dir.name + '". It will be kept up to date from now on.') : undefined;
@@ -2686,6 +2690,10 @@ const Backup = {
   },
   async write(v) {
     const ab = v.autoBackup, today = new Date().toISOString().slice(0, 10);
+    // nothing changed since the last write: leave the file alone (rewriting it for no reason only gives folder-syncing software work to do)
+    const state = (await Store.manifest(v.id)).map(m => m.id + ':' + m.mt + ':' + m.dv).sort().join('|') + '#' + (v.meta ? v.meta.mt + ':' + v.meta.dv : '');
+    const mark = VN.b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(state))));
+    if (ab.mark === mark && ab.day === today) { let there = true; try { await ab.dir.getFileHandle(ab.file); } catch (e) { there = false; } if (there) return false; }
     const text = VN.makePackage([VN.packVault(v, await Store.allItems(v.id))]);
     if (ab.day !== today) {                 // first write of the day: yesterday's file becomes the "previous" copy
       try {
@@ -2695,7 +2703,8 @@ const Backup = {
     }
     const w = await (await ab.dir.getFileHandle(ab.file, { create: true })).createWritable();   // the browser swaps the finished file in only on close
     await w.write(text); await w.close();
-    ab.day = today; ab.last = Date.now();
+    ab.day = today; ab.last = Date.now(); ab.mark = mark;
+    return true;
   },
 };
 function showBackup() {

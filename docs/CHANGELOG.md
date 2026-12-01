@@ -4,7 +4,11 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.20.0. The relay features are built in but switched off until a relay address is set.
+**Release status:** the live web app is at 0.20.1. The relay features are built in but switched off until a relay address is set.
+
+## 0.20.1 (1 Dec 2026)
+- **Fixed:** an automatic backup folder inside Dropbox filled up with numbered copies, "(1)", "(2)" and so on. The backup file is now rewritten only when the vault has actually changed, and choosing a folder that looks synced (Dropbox, OneDrive, iCloud Drive, Google Drive) shows a warning first.
+- Synced folders can still keep a copy per real change; a plain local folder is the right place for the automatic backup.
 
 ## 0.20.0 (1 Dec 2026) Short codes and remembered devices through a relay
 - A small relay service (the `relay` folder, for Vercel) lets devices that do not share a Dropbox find each other.
