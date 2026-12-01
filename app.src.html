@@ -152,7 +152,7 @@ details>.stack{margin-top:.7rem}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.4.1';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -267,7 +267,10 @@ const Store = (() => {
 // ---------- biometric unlock via passkeys (WebAuthn PRF) ----------
 const BIO_LABEL = { 'bio': 'Biometrics', 'bio+pin': 'Biometrics + PIN', 'bio+pass': 'Biometrics + passphrase' };
 const Bio = {
+  // passkeys only exist for web addresses: not for a file saved on the device, and not inside an embedded preview
+  where() { return window.self !== window.top ? 'preview' : (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname)) ? 'web' : 'file'; },
   async available() {
+    if (Bio.where() !== 'web') return false;
     try { return !!(window.PublicKeyCredential && navigator.credentials && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; }
   },
   explain(e) {
@@ -884,7 +887,10 @@ async function openSettings() {
   }
   if (act === 'bio') {
     if (!await Bio.available()) return modal('Biometric unlock is not available here', close => h('div', { class: 'stack' },
-      h('p', { text: 'This page cannot reach a built-in face, fingerprint or screen-lock check. It works when the app is opened from its own https address on a recent phone or computer. Inside the Claude preview it is switched off.' }),
+      h('p', { id: 'bio-why', text: Bio.where() === 'file' ? 'This copy of the app is running from a file saved on the device. Face and fingerprint unlock work through a passkey, and a device can only attach a passkey to a web address, so it cannot be set up here.'
+        : Bio.where() === 'preview' ? 'This copy is running inside a preview, where passkeys are switched off. Face and fingerprint unlock work through a passkey, so it cannot be set up here.'
+        : 'This browser or device does not offer a built-in face, fingerprint or screen-lock check to web pages.' }),
+      h('p', { class: 'muted', text: 'The passphrase and the quick-lock PIN work as normal. Biometric unlock becomes available when the same file is opened from an https address.' }),
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => close() }, 'Close'))));
     if (!await verifyPassphrase('Confirm it is you', 'Changing how this vault unlocks needs the passphrase.')) return;
     const cur = v.bio ? v.bio.mode : 'off';
@@ -898,7 +904,8 @@ async function openSettings() {
         opt('pass', 'bio+pass', 'Biometrics + passphrase', 'Strictest. The Secret Key is locked behind biometrics and the passphrase is needed every time.'),
         opt('off', 'off', 'Off', 'Passphrase only.'),
         h('label', {}, 'PIN (6 to 12 digits)', pin),
-        h('p', { class: 'small muted', text: 'The passphrase always works as a fallback, and the first two options ask for it every ' + BIO_PASS_DAYS + ' days. This creates a passkey on this device only; other devices are set up separately.' }),
+        h('p', { class: 'small muted', text: 'The passphrase always works as a fallback, and the first two options ask for it every ' + BIO_PASS_DAYS + ' days.' }),
+        h('div', { class: 'notice', text: 'Saving will make your device offer to create a passkey called "Vault: ' + v.name + '". That is expected: the passkey is how the device releases the key after your face or fingerprint. It is not a login and is never sent anywhere. Each device is set up separately.' }),
         h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'bio-save' }, 'Save')));
       f.addEventListener('submit', async e => {
         e.preventDefault();
