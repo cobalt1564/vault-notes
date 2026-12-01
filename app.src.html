@@ -158,7 +158,8 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 /*__CORE__*/
 </script>
 <script>
-/* QR codes for pairing devices: qrcode-generator 1.4.4 (MIT, Kazuhiko Arase) and jsQR 1.4.0 (Apache-2.0, Cosmo Wolfe) */
+/* Bundled libraries. QR codes for pairing: qrcode-generator 1.4.4 (MIT, Kazuhiko Arase) and jsQR 1.4.0 (Apache-2.0, Cosmo Wolfe).
+   Zip files: zip.js 2.8.61 (BSD-3-Clause, Copyright (c) 2023 Gildas Lormeau; full licence text in the project's vendor folder). */
 /*__QR__*/
 </script>
 <script>
@@ -170,7 +171,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.9.0';
+const APP_VERSION = '0.10.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1373,23 +1374,88 @@ function newPassphrase(title, note) {
     return f;
   });
 }
+function archiveOptions(count) {
+  const NOTES = { 'vn': 'Six or more random words works well. There is no Secret Key here, so the passphrase is the whole lock.',
+    'zip-hide': 'Zip protects a passphrase far less well than the Vault Notes format, so use a long one: six random words or more.',
+    'zip': 'Zip protects a passphrase far less well than the Vault Notes format, so use a long one. Anyone holding the file can read the file names.',
+    'zip-plain': 'Not encrypted. Anyone who gets this file can read everything in it.' };
+  return modal('Save ' + count + ' file' + (count > 1 ? 's' : '') + ' as one file', close => {
+    const fmt = h('select', { id: 'fo-format' }, [['vn', 'Vault Notes file: strongest, hides names, opens only here'], ['zip-hide', 'Zip, AES-256, names hidden: opens in 7-Zip, WinRAR, Keka'],
+      ['zip', 'Zip, AES-256: most compatible, names readable'], ['zip-plain', 'Zip, not encrypted: bundles and compresses only']].map(([v, t]) => h('option', { value: v }, t)));
+    const a = h('input', { id: 'fp-1', type: 'password', autocomplete: 'new-password' }), b = h('input', { id: 'fp-2', type: 'password', autocomplete: 'new-password' });
+    const z = h('input', { type: 'checkbox', id: 'fp-z', checked: true }), note = h('div', { class: 'small muted', id: 'fo-note', text: NOTES.vn }), hint = h('div', { class: 'small muted' });
+    const sync = () => { const plain = fmt.value === 'zip-plain'; a.disabled = b.disabled = plain; note.textContent = NOTES[fmt.value]; note.className = 'small ' + (fmt.value === 'vn' ? 'muted' : 'warn'); };
+    fmt.addEventListener('change', sync); a.addEventListener('input', () => { hint.textContent = a.value ? strength(a.value).label : ''; });
+    const f = h('form', { class: 'stack' }, h('label', {}, 'Format', fmt), note,
+      h('label', {}, 'Passphrase (spaces are allowed and count)', a), hint, h('label', {}, 'Passphrase again', b),
+      h('label', { class: 'check', for: 'fp-z' }, z, 'Compress the contents (smaller for documents; no gain for photos and video)'),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'fp-go' }, 'Continue')));
+    f.addEventListener('submit', e => {
+      e.preventDefault();
+      if (fmt.value !== 'zip-plain') {
+        const s = strength(a.value); if (!s.ok) return toast(s.label);
+        if (fmt.value !== 'vn' && s.bits < 65) return toast('Zip needs a longer passphrase than that to be safe. Use six or more random words.');
+        if (a.value !== b.value) return toast('The two passphrases do not match.');
+      }
+      close({ format: fmt.value, pass: fmt.value === 'zip-plain' ? null : a.value, compress: z.checked });
+    });
+    return f;
+  });
+}
 async function encryptPicked() {
   if (F.busy) return toast('Something is already running.');
   if (!F.picked.length) return toast('Add some files first.');
-  const r = await newPassphrase('Encrypt ' + F.picked.length + ' file' + (F.picked.length > 1 ? 's' : ''), 'Everything is sealed into one file. Names, sizes and the number of files are hidden.'); if (!r) return;
-  const name = (F.picked.length === 1 ? F.picked[0].path.split('/').pop() : 'files-' + new Date().toISOString().slice(0, 10)) + '.vnfiles';
+  const r = await archiveOptions(F.picked.length); if (!r) return;
+  const isZip = r.format !== 'vn', plainZip = r.format === 'zip-plain';
+  const name = (F.picked.length === 1 ? F.picked[0].path.split('/').pop() : 'files-' + new Date().toISOString().slice(0, 10)) + (isZip ? '.zip' : '.vnfiles');
   let out; try { out = await fileOut(name); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a save dialog here.'); }
   const total = F.picked.reduce((n, p) => n + p.file.size, 0); let done = 0;
-  F.busy = true; F.result = null; renderFiles(); fstatus('Encrypting…', 0, total);
+  const verb = plainZip ? 'Zipping…' : 'Encrypting…', tick = n => { done += n; fstatus(verb, done, total); };
+  F.busy = true; F.result = null; renderFiles(); fstatus(verb, 0, total);
   try {
-    for await (const piece of Arc.seal(F.picked.map(asSource), r.pass, { compress: r.compress, onProgress: n => { done += n; fstatus('Encrypting…', done, total); } })) await out.write(piece);
+    if (isZip) await Zips.make(F.picked.map(asSource), out, { pass: r.pass, hide: r.format === 'zip-hide', compress: r.compress, onProgress: tick });
+    else for await (const piece of Arc.seal(F.picked.map(asSource), r.pass, { compress: r.compress, onProgress: tick })) await out.write(piece);
     await out.close();
-    F.busy = false; F.result = { text: 'Encrypted ' + F.picked.length + ' file' + (F.picked.length > 1 ? 's' : '') + ' into ' + out.where + '. Open it here on the other machine with the same passphrase.' }; F.picked = []; fstatus('', 0, 0);
+    const n = F.picked.length + ' file' + (F.picked.length > 1 ? 's' : '');
+    F.busy = false; F.result = { text: plainZip ? 'Zipped ' + n + ' into ' + out.where + '. It is not encrypted.'
+      : isZip ? 'Encrypted ' + n + ' into the zip ' + out.where + '. It opens here, or in 7-Zip, WinRAR or Keka' + (r.format === 'zip-hide' ? ', where the files are inside a second zip called contents.zip.' : '.')
+      : 'Encrypted ' + n + ' into ' + out.where + '. Open it here on the other machine with the same passphrase.' }; F.picked = []; fstatus('', 0, 0);
   } catch (e) { await out.abort(); F.busy = false; fstatus('', 0, 0); toast((e && e.message) || 'Encrypting did not finish.'); }
   renderFiles();
 }
+async function openZipFile(file) {
+  let info; try { info = await Zips.inspect(file); } catch (e) { return toast(e.message); }
+  if (!info.count) return toast('That zip has no files in it.');
+  let pass = null;
+  if (info.encrypted) {
+    pass = await askPassphrase('Open "' + file.name + '"', info.wrapped ? 'This zip is encrypted and its file names are hidden. Enter its passphrase.' : 'This zip is encrypted (' + info.count + ' file' + (info.count > 1 ? 's' : '') + '). Enter its passphrase.'); if (pass == null) return;
+    try { await Zips.check(info, pass); } catch (e) { return toast(e.message); }
+  } else if (!(await confirmBox('Extract "' + file.name + '"?', info.count + ' file' + (info.count > 1 ? 's' : '') + ', ' + fmtSize(info.size) + ' once extracted. This zip is not encrypted.', 'Extract'))) return;
+  let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
+  const total = info.wrapped ? 0 : info.size; let done = 0;
+  F.busy = true; F.result = null; renderFiles(); fstatus('Extracting…', 0, total);
+  try {
+    const names = await Zips.extract(info, pass, sink, { onProgress: n => { done += n; fstatus('Extracting…', done, total); } });
+    F.result = { text: 'Extracted ' + names.length + ' file' + (names.length === 1 ? '' : 's') + ' to ' + sink.where + '.', files: names, kept: sink.kept };
+  } catch (e) {
+    const got = (e && e.extracted) || [];
+    if (got.length) F.result = { text: 'Stopped: ' + e.message + ' ' + got.length + ' file' + (got.length === 1 ? ' was' : 's were') + ' extracted to ' + sink.where + ' before the problem.', files: got, kept: sink.kept };
+    toast((e && e.message) || 'The zip could not be opened.');
+  }
+  F.busy = false; fstatus('', 0, 0); renderFiles();
+}
+async function saveAllAsZip(kept) {
+  const parts = [];
+  try {
+    await Zips.make(kept.map(k => ({ path: k.path, size: k.blob.size, mtime: Date.now(), stream: () => readFile(k.blob) })), { write: async c => { parts.push(c); } }, {});
+    await saveFile('files-' + new Date().toISOString().slice(0, 10) + '.zip', new Blob(parts, { type: 'application/zip' }));
+  } catch (e) { toast('The zip could not be made. Save the files one at a time.'); }
+}
 async function openArchive(file) {
   if (F.busy) return toast('Something is already running.');
+  const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  if (head[0] === 0x50 && head[1] === 0x4b) return openZipFile(file);
+  if (String.fromCharCode(...head) !== 'VNFILES1') return toast('That is neither a Vault Notes encrypted file nor a zip file.');
   const pass = await askPassphrase('Open "' + file.name + '"', 'Enter the passphrase this file was encrypted with.'); if (pass == null) return;
   let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
   let done = 0; F.busy = true; F.result = null; renderFiles(); fstatus('Decrypting…', 0, file.size);
@@ -1553,7 +1619,7 @@ function renderFiles() { if (S.view === 'files') { const a = $('#app'); const y 
 function viewFiles() {
   const addIn = h('input', { type: 'file', id: 'f-add', multiple: true, hidden: true, onchange: e => { addPicked([...e.target.files].map(f => ({ path: f.name, file: f }))); e.target.value = ''; } });
   const dirIn = h('input', { type: 'file', id: 'f-adddir', webkitdirectory: true, hidden: true, onchange: e => { addPicked([...e.target.files].map(f => ({ path: f.webkitRelativePath || f.name, file: f }))); e.target.value = ''; } });
-  const openIn = h('input', { type: 'file', id: 'f-open', accept: '.vnfiles', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) openArchive(f); } });
+  const openIn = h('input', { type: 'file', id: 'f-open', accept: '.vnfiles,.zip,application/zip', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) openArchive(f); } });
   const total = F.picked.reduce((n, p) => n + p.file.size, 0);
   const drop = h('div', { class: 'drop', id: 'f-drop' },
     F.picked.length ? h('div', { class: 'flist', id: 'f-list' }, F.picked.map((p, i) => h('div', {}, h('span', { class: 'n', text: p.path }), h('span', { class: 'z', text: fmtSize(p.file.size) }),
@@ -1578,10 +1644,11 @@ function viewFiles() {
     res && h('div', { class: 'card', id: 'f-result' }, h('p', { text: res.text }),
       res.kept && res.kept.length ? h('div', { class: 'flist' }, res.kept.map((k, i) => h('div', {}, h('span', { class: 'n', text: k.path }), h('span', { class: 'z', text: fmtSize(k.blob.size) }),
         h('button', { class: 'btn small', id: 'f-save-' + i, onclick: () => saveFile(k.path.split('/').pop(), k.blob) }, 'Save')))) : null,
+      res.kept && res.kept.length > 1 ? h('div', {}, h('button', { class: 'btn small', id: 'f-saveall', onclick: () => saveAllAsZip(res.kept) }, 'Save all as one zip')) : null,
       res.files && !res.kept ? h('details', {}, h('summary', { text: 'Show the file names' }), h('div', { class: 'flist' }, res.files.slice(0, 500).map(n => h('div', {}, h('span', { class: 'n', text: n }), h('span'), h('span'))))) : null),
     h('div', { class: 'card' }, h('h2', { text: 'Files to encrypt or send' }), drop, addIn, dirIn,
       h('div', { class: 'row' },
-        h('button', { class: 'btn primary', id: 'f-encrypt', disabled: F.busy || !F.picked.length, onclick: encryptPicked }, 'Encrypt to a file'),
+        h('button', { class: 'btn primary', id: 'f-encrypt', disabled: F.busy || !F.picked.length, onclick: encryptPicked }, 'Encrypt or zip to one file'),
         F.link ? h('button', { class: 'btn primary', id: 'f-send', disabled: F.busy || !F.picked.length, onclick: sendPicked }, 'Send to the connected device') : null),
       F.link ? h('label', { class: 'check', for: 'f-sealed' }, h('input', { type: 'checkbox', id: 'f-sealed' }), 'Keep encrypted on arrival (you choose a passphrase; nothing readable is written on the other device)') : null),
     h('div', { class: 'card' }, h('h2', { text: 'Send directly to another device' }),
@@ -1601,9 +1668,9 @@ function viewFiles() {
         h('button', { class: 'btn' + (F.link ? '' : ' primary'), id: 't-enc', onclick: encryptText }, 'Encrypt as text'),
         h('button', { class: 'btn', id: 't-dec', onclick: decryptText }, 'Decrypt a block')),
       h('p', { class: 'small muted', text: 'Text here is never stored. It is gone when you clear it or close the tab.' })),
-    h('div', { class: 'card' }, h('h2', { text: 'Open an encrypted file' }),
-      h('p', { class: 'muted', text: 'Choose a .vnfiles file made here and enter its passphrase.' }), openIn,
-      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'f-open-btn', disabled: F.busy, onclick: () => openIn.click() }, 'Choose an encrypted file'))));
+    h('div', { class: 'card' }, h('h2', { text: 'Open an encrypted file or a zip' }),
+      h('p', { class: 'muted', text: 'Choose a .vnfiles file made here, or any zip file, including password-protected ones.' }), openIn,
+      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'f-open-btn', disabled: F.busy, onclick: () => openIn.click() }, 'Choose a file to open'))));
 }
 
 // ---------- device-to-device sync ----------

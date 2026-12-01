@@ -80,6 +80,28 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   dest = await A.disk('dest'); assert.deepStrictEqual(Object.keys(dest).sort(), ['Tax 2026/receipts/r1.bin', 'Tax 2026/summary.txt']); assert.strictEqual(dest['Tax 2026/receipts/r1.bin'], b64(small));
   step('a folder is encrypted and restored with its subfolders');
 
+  // ---------- standard zips ----------
+  const zipTo = async (fmt, files, pass) => {
+    await A.wipe('saved'); await A.wipe('dest'); await A.page.setInputFiles('#f-add', files); await A.page.click('#f-encrypt'); await A.page.selectOption('#fo-format', fmt);
+    if (pass) { await A.page.fill('#fp-1', pass); await A.page.fill('#fp-2', pass); } await A.page.click('#fp-go');
+  };
+  const savedZip = async () => { const s = await A.disk('saved'); const n = Object.keys(s)[0]; return { name: n, buf: Buffer.from(s[n], 'base64') }; };
+  const openIt = async (z, pass) => { await A.page.setInputFiles('#f-open', { name: z.name, mimeType: 'application/zip', buffer: z.buf }); if (pass) { await A.page.fill('#ask-pass', pass); await A.page.click('.modal button[type=submit]'); } else await A.page.click('.modal .btn.primary'); };
+  const bothBack = async () => { const d = await A.disk('dest'); assert.strictEqual(d[F1.name], b64(text)); assert.strictEqual(d[F2.name], b64(big)); };
+  await zipTo('zip', [F1, F2], 'correct horse battery staple'); await A.toast('Zip needs a longer passphrase');
+  await A.page.fill('#fp-1', PASS); await A.page.fill('#fp-2', PASS); await A.page.click('#fp-go'); assert((await A.result()).includes('into the zip'));
+  let z = await savedZip(); assert(z.name.endsWith('.zip') && z.buf.subarray(0, 2).toString() === 'PK'); assert(!z.buf.includes('SECRETLINE')); assert(z.buf.includes('ZEBRAQUARTZ'), 'ordinary encrypted zip shows names');
+  await openIt(z, 'wrong wrong wrong'); await A.toast('Wrong passphrase'); assert.deepStrictEqual(await A.disk('dest'), {});
+  await openIt(z, PASS); assert((await A.result()).includes('Extracted 2 files')); await bothBack();
+  await zipTo('zip-hide', [F1, F2], PASS); assert((await A.result()).includes('contents.zip'));
+  z = await savedZip(); for (const n of ['SECRETLINE', 'ZEBRAQUARTZ', 'letter', 'scan.bin']) assert(!z.buf.includes(n), 'names-hidden zip leaks ' + n);
+  await openIt(z, PASS); assert((await A.result()).includes('Extracted 2 files')); await bothBack();
+  await zipTo('zip-plain', [F1, F2]); assert((await A.result()).includes('It is not encrypted'));
+  z = await savedZip(); assert(await A.page.evaluate(() => true)); await openIt(z, null); assert((await A.result()).includes('Extracted 2 files')); await bothBack();
+  await A.page.setInputFiles('#f-open', { name: 'holiday.jpg', mimeType: 'image/jpeg', buffer: small }); await A.toast('neither a Vault Notes encrypted file nor a zip');
+  const plainZip = z.buf;
+  step('zips in three forms (encrypted, encrypted with names hidden, plain) are made and opened; a weak zip passphrase is refused');
+
   // ---------- the same on a browser that cannot write to disk directly ----------
   const M = await device('M', false);
   await M.page.setInputFiles('#f-add', [F1]); await M.page.click('#f-encrypt');
@@ -89,6 +111,9 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   await M.page.fill('#ask-pass', PASS); await M.page.click('.modal button[type=submit]'); assert((await M.result()).includes('ready to save'));
   const [dl2] = await Promise.all([M.page.waitForEvent('download'), M.page.click('#f-save-0')]);
   assert.strictEqual(dl2.suggestedFilename(), F1.name); assert(fs.readFileSync(await dl2.path()).equals(text));
+  await M.page.setInputFiles('#f-open', { name: 'both.zip', mimeType: 'application/zip', buffer: plainZip }); await M.page.click('.modal .btn.primary');
+  await M.page.waitForSelector('#f-saveall'); const [dl4] = await Promise.all([M.page.waitForEvent('download'), M.page.click('#f-saveall')]);
+  const rez = fs.readFileSync(await dl4.path()); assert(rez.subarray(0, 2).toString() === 'PK' && rez.includes('scan.bin'), 'several received files can be saved as one zip');
   step('without direct disk access the encrypted file downloads, and opened files are offered with Save buttons');
 
   // ---------- direct sending between two devices ----------

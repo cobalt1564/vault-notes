@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.8.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**.
+Current version: **0.10.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
@@ -24,6 +24,8 @@ Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.co
 | Sync | Optional per vault: Dropbox, device-to-device, or both. Off by default. |
 | Dropbox app key | Not kept in the repository. Entered once per device; printed on the recovery sheet; carried in packages. |
 | Credential changes | Passphrase and Secret Key can be changed while unlocked, behind warnings and confirmation. |
+| Files tab | Lives in the same page as Notes, as a separate module that never touches vault keys or storage. Passphrase only, no Secret Key, because archives are opened elsewhere. Stores nothing. |
+| Self-extracting files | Not built. A Windows `.exe` is impractical, and a self-decrypting HTML file is blocked or distrusted by email systems; both ends can open the app's address instead. |
 | Hosting | Nothing else should be published under `cobalt1564.github.io`: browsers share a site's storage across every page at that address. |
 | Versioning | Every change gets a version number, a changelog entry and its own commit. Releases to the live app wait for a confirmed backup when stored data changes shape. |
 
@@ -75,6 +77,24 @@ Dropbox sees file sizes, counts, change times and the vault's name and hint. It 
 
 Uses the browser's File System Access feature (Chrome and Edge on desktop). The chosen folder's handle is stored with the vault record on that device. The app writes `vault-notes-<name>-backup.json`, an ordinary package, about 8 seconds after any change, after a sync brings changes in, and before locking. The browser replaces the file only once the new one is completely written. On the first write of a day the existing file is copied to `…-backup-previous.json`. The browser may ask for folder permission again in a new session; the app then shows "Resume backup".
 
+## Files tab
+
+**Vault Notes archive (`.vnfiles`, format 1).** Written and read as a stream.
+- Layout: `"VNFILES1"`, header length, header JSON `{v, kdf, z, cs, np}`, then chunks. Each chunk is a length followed by AES-256-GCM ciphertext of up to 1 MiB.
+- Key: the passphrase through Argon2id (or PBKDF2 where WebAssembly is blocked), then HKDF with info `"vaultnotes/files/v1"`.
+- Each chunk's nonce is a random 4-byte prefix plus a 64-bit counter. Its authenticated data is the SHA-256 of the header plus a last-chunk flag, so reordering, truncation, splicing from another archive and header changes are all detected.
+- Contents (optionally deflate-compressed before encryption): `"VNI1"`, a JSON list of `{path, size, modified}`, then every file's bytes in order. Names, sizes and count are inside the encryption.
+- Header values outside sane bounds are refused before any work is done. Paths are cleaned on writing and again on reading so nothing lands outside the chosen folder. Duplicate names get a numbered suffix.
+- If opening fails part-way, the half-written file is removed and the complete ones are reported.
+
+**Zip.** zip.js 2.8.61 with the browser's own compression and no background workers. Encrypted zips use the WinZip AES-256 scheme (PBKDF2-SHA1, 1000 rounds), so a passphrase of at least about 65 bits is enforced. "Names hidden" stores a plain zip as the single entry `contents.zip` of an encrypted zip. Reading also handles the older ZipCrypto scheme.
+
+**Direct transfer.** Same pairing and WebRTC channel as device-to-device sync. Messages: offer (file list), accept or decline, then per file a header, raw 16 KiB frames and an end marker carrying a fingerprint (SHA-256 of each 1 MiB piece, then SHA-256 of those). The receiver acknowledges bytes written and the sender keeps at most 8 MiB unacknowledged, so a slow disk cannot be overrun. One transfer at a time; either side may send. "Keep encrypted" streams a `.vnfiles` archive made on the fly.
+
+**Text.** Sent over the same channel and held in memory only, or sealed as a one-file archive, base64-encoded in 64-character lines between marker lines so it survives email quoting.
+
+**Output.** Chrome and Edge on desktop write through the File System Access feature. Elsewhere output is collected in memory and saved through a normal download.
+
 ## Storage layout (IndexedDB version 2)
 
 - `vaults`: `{id, name, hint, created, header, sk, meta{mt, dv, sig}, fmt, bio{…}, sync{dropbox{appKey, tok, rev, last, err}, base{…}}, dropboxKey, autoBackup{dir, file, last, day, err, need}, settings{autoLock, lastExport}}`
@@ -84,10 +104,11 @@ Browser limits: Chrome and Safari allow a site up to about 60% of the disk; Fire
 
 ## Tests
 
-Six suites: encryption core; sync engine with simulated devices; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; the automatic backup file.
+Nine suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; the automatic backup file; the Files tab in real browsers.
 
 ## Not built yet
 
+- Further tools under discussion: passphrase generator, file fingerprint checker, photo metadata remover, offline QR transfer, public-key encryption, signing and verifying, two-factor codes in notes. The layout for these is still to be agreed.
 - Shared recovery (split a key into pieces, any two of three unlock).
 - Offline use of the hosted web app on iPhone (it loads from the address each time).
 - A native iPhone app; KeePass import and export.
@@ -96,7 +117,7 @@ Six suites: encryption core; sync engine with simulated devices; the app in head
 ## Known limits
 
 - Unreviewed code. Standard primitives and widely used libraries, but no independent security audit.
-- Not yet tried for real: Dropbox's live service, device-to-device between two physical devices, QR scanning with a camera, the real folder chooser for automatic backup, biometrics beyond one iPhone, Argon2id speed on older phones.
+- Not yet tried for real: Dropbox's live service, device-to-device between two physical devices, QR scanning with a camera, the real folder and save choosers (automatic backup and the Files tab), file transfer between two physical devices, biometrics beyond one iPhone, Argon2id speed on older phones.
 - Sync relies on device clocks to order edits. A device with a badly wrong clock can win or lose a clash it should not; the losing text is still kept in History.
 - A note edited after it was permanently deleted elsewhere comes back, but its deleted attachments do not.
 - Browser storage can be cleared by the browser, which is why it is treated as a working copy.

@@ -1,8 +1,8 @@
 # Vault Notes
 
-Encrypted notes in a single HTML file, with optional sync. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
+Encrypted notes, plus tools for encrypting and moving files, in a single HTML file. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
 
-**Status:** personal project, version 0.9.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
+**Status:** personal project, version 0.10.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
 
 ## Use it
 
@@ -15,6 +15,15 @@ Open `index.html` from an https address, or as a local file in a desktop browser
 - Every note, version and attachment is encrypted with AES-256-GCM under its own random key.
 - Backup packages and anything sent by sync contain ciphertext only, never the Secret Key or passphrase.
 - Optional biometric unlock uses a device passkey (WebAuthn PRF) and needs an https address.
+
+## Files tab
+
+Works without a vault and stores nothing.
+
+- **Encrypt or zip to one file.** The `.vnfiles` format (Argon2id, AES-256-GCM in 1 MiB chunks, streamed) hides names, sizes and file count. Standard zips are also offered: AES-256, AES-256 with names hidden, or plain.
+- **Open** `.vnfiles` archives and any zip, including password-protected ones.
+- **Send to another device** over a direct connection, with a fingerprint check per file and an option to keep the contents encrypted on arrival.
+- **Text**: sent to the paired device, or sealed as a block that can be pasted anywhere.
 
 ## Sync (optional, off by default)
 
@@ -29,10 +38,13 @@ Every item carries a change stamp signed with a key derived from the vault's mas
 node build.js          # builds index.html
 node test-core.js      # encryption core
 node test-sync.js      # sync engine with simulated devices
+node test-files.js     # the .vnfiles archive format
+node test-zip.js       # zip support (needs unzip, zip and Python's pyzipper)
 node test-e2e.js       # the app in headless Chrome
 node test-dropbox.js   # two browsers through a simulated Dropbox
 node test-peer.js      # three browsers syncing directly
 node test-backup.js    # the automatic backup file
+node test-files-ui.js  # the Files tab in real browsers
 ```
 
 The browser tests need Playwright and Chrome. The Dropbox test runs against a simulation of Dropbox's documented HTTP behaviour, not the real service.
@@ -43,6 +55,8 @@ The browser tests need Playwright and Chrome. The Dropbox test runs against a si
 | `sync.js` | change tracking and merge engine |
 | `dropbox.js` | Dropbox as a sync folder |
 | `peer.js` | device-to-device connection and exchange |
+| `files.js` | streaming encrypted archive format |
+| `zips.js` | standard zip creation and extraction |
 | `app.src.html` | interface and app logic |
-| `vendor/` | hash-wasm 4.12.0 Argon2 (MIT), qrcode-generator 1.4.4 (MIT), jsQR 1.4.0 (Apache-2.0) |
+| `vendor/` | hash-wasm 4.12.0 Argon2 (MIT), qrcode-generator 1.4.4 (MIT), jsQR 1.4.0 (Apache-2.0), zip.js 2.8.61 (BSD-3-Clause, licence text included) |
 | `index.html` | built output |

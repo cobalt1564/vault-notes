@@ -4,7 +4,26 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.8.0.
+**Release status:** the live web app is at 0.10.0.
+
+## 0.10.0 (1 Dec 2026) Zip support in the Files tab
+- "Encrypt or zip to one file" now offers four formats: the Vault Notes file, an AES-256 zip, an AES-256 zip with names hidden (a zip inside an encrypted zip), and a plain zip.
+- Any zip can be opened, including password-protected ones made by other software.
+- Zip passphrases must be longer than for the Vault Notes format, because zip's own password protection is much weaker against guessing.
+- A zip containing file names built to land outside the chosen folder is refused.
+- On browsers that hold received files in memory, several files can be saved as one zip.
+- Zips made here were checked against the system's unzip tool and an independent AES-zip implementation, and zips made by those tools open here.
+- Uses zip.js 2.8.61 (BSD-3-Clause), bundled.
+
+## 0.9.0 (1 Dec 2026) Files tab
+- A Files tab beside Notes. It works without a vault and never touches vault keys or vault storage.
+- **Encrypt to a file:** files and folders are sealed into one `.vnfiles` archive with a passphrase. Names, sizes and the number of files are hidden. Optional compression.
+- **Open:** the right passphrase is required; damage, tampering and a cut-short file are detected; no half-written files are left behind.
+- **Send to another device:** pair two devices with a code and send files straight across, as many as you like, with folders intact. Each file is checked against a fingerprint on arrival. "Keep encrypted on arrival" delivers a sealed archive instead of readable files.
+- **Text:** send text straight to the paired device, or turn it into an encrypted block that can be pasted into an email or chat and decrypted with a passphrase.
+- In Chrome and Edge on a computer, output is written straight to disk, so very large files are fine. Other browsers hold files in memory first.
+- Nothing in this tab is stored by the app.
+- Tested between browsers on one machine, with stand-ins for the save and folder choosers. Not yet tried between two physical devices.
 
 ## 0.8.0 (1 Dec 2026) Automatic backup file
 - In Chrome and Edge on a computer, a vault can keep a backup file up to date in a folder you choose (Settings, under Recovery and backup).
