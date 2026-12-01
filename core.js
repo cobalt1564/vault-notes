@@ -108,6 +108,11 @@ const VN = (() => {
   async function changePassphrase(vault, session, newPass) {
     return makeHeader(vault.id, newPass, skDecode(vault.sk), session.mk, vault.header.kdf.iter);
   }
+  async function changeSecretKey(vault, session, pass) {
+    const skBytes = rand(16);
+    const header = await makeHeader(vault.id, pass, skBytes, session.mk, vault.header.kdf.iter);
+    return { header, sk: skEncode(skBytes) };
+  }
   function closeSession(session) { if (session && session.mk) session.mk.fill(0); }
 
   // ---- items ----
@@ -152,7 +157,7 @@ const VN = (() => {
   function packVault(vault, items) {
     const h = vault.header;
     return {
-      id: vault.id, name: vault.name, created: vault.created,
+      id: vault.id, name: vault.name, created: vault.created, hint: vault.hint || '',
       header: { v: h.v, kdf: { alg: h.kdf.alg, iter: h.kdf.iter, salt: b64(h.kdf.salt) }, mk: boxOut(h.mk) },
       items: items.map(r => ({ id: r.id, type: r.type, ref: r.ref || '', wk: boxOut(r.wk), iv: b64(r.iv), ct: b64(r.ct) })),
     };
@@ -167,14 +172,14 @@ const VN = (() => {
     if (p.v !== 1) throw new Error('That package was made by a newer version of the app.');
     return p.vaults.map(v => ({
       vault: {
-        id: v.id, name: v.name, created: v.created,
+        id: v.id, name: v.name, created: v.created, hint: typeof v.hint === 'string' ? v.hint.slice(0, 120) : '',
         header: { v: v.header.v, kdf: { alg: v.header.kdf.alg, iter: v.header.kdf.iter, salt: unb64(v.header.kdf.salt) }, mk: boxIn(v.header.mk) },
       },
       items: v.items.map(r => ({ id: r.id, vaultId: v.id, type: r.type, ref: r.ref || '', wk: boxIn(r.wk), iv: unb64(r.iv), ct: unb64(r.ct) })),
     }));
   }
 
-  return { KDF_ITER, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, closeSession,
+  return { KDF_ITER, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
     sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, packVault, makePackage, readPackage };
 })();
 if (typeof module !== 'undefined') module.exports = VN;

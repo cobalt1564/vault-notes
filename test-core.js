@@ -55,6 +55,17 @@ const fails = async (p, label) => { let ok = false; try { await p; } catch (e) {
   assert.deepStrictEqual(await VN.openJSON(s3, rec), note);
   await fails(VN.openVault(vault2, 'correct horse battery staple', vault.sk), 'old passphrase');
 
+  // change Secret Key: new key opens, old key stops working, data still readable
+  const ck = await VN.changeSecretKey(vault2, s3, 'a brand new passphrase');
+  assert.notStrictEqual(ck.sk, vault.sk);
+  const vault4 = { ...vault2, header: ck.header, sk: ck.sk };
+  const s6 = await VN.openVault(vault4, 'a brand new passphrase', ck.sk);
+  assert.deepStrictEqual(await VN.openJSON(s6, rec), note);
+  await fails(VN.openVault(vault4, 'a brand new passphrase', vault.sk), 'old Secret Key');
+  // hint travels in the package
+  const [hp] = VN.readPackage(VN.makePackage([VN.packVault({ ...vault, hint: 'first pet + year' }, [])]));
+  assert.strictEqual(hp.vault.hint, 'first pet + year');
+
   // PIN quick re-lock
   const w = await VN.pinWrap(session, '482913');
   const s4 = await VN.pinUnwrap(w, '482913');

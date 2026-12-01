@@ -254,6 +254,11 @@ const VN = (() => {
   async function changePassphrase(vault, session, newPass) {
     return makeHeader(vault.id, newPass, skDecode(vault.sk), session.mk, vault.header.kdf.iter);
   }
+  async function changeSecretKey(vault, session, pass) {
+    const skBytes = rand(16);
+    const header = await makeHeader(vault.id, pass, skBytes, session.mk, vault.header.kdf.iter);
+    return { header, sk: skEncode(skBytes) };
+  }
   function closeSession(session) { if (session && session.mk) session.mk.fill(0); }
 
   // ---- items ----
@@ -298,7 +303,7 @@ const VN = (() => {
   function packVault(vault, items) {
     const h = vault.header;
     return {
-      id: vault.id, name: vault.name, created: vault.created,
+      id: vault.id, name: vault.name, created: vault.created, hint: vault.hint || '',
       header: { v: h.v, kdf: { alg: h.kdf.alg, iter: h.kdf.iter, salt: b64(h.kdf.salt) }, mk: boxOut(h.mk) },
       items: items.map(r => ({ id: r.id, type: r.type, ref: r.ref || '', wk: boxOut(r.wk), iv: b64(r.iv), ct: b64(r.ct) })),
     };
@@ -313,21 +318,21 @@ const VN = (() => {
     if (p.v !== 1) throw new Error('That package was made by a newer version of the app.');
     return p.vaults.map(v => ({
       vault: {
-        id: v.id, name: v.name, created: v.created,
+        id: v.id, name: v.name, created: v.created, hint: typeof v.hint === 'string' ? v.hint.slice(0, 120) : '',
         header: { v: v.header.v, kdf: { alg: v.header.kdf.alg, iter: v.header.kdf.iter, salt: unb64(v.header.kdf.salt) }, mk: boxIn(v.header.mk) },
       },
       items: v.items.map(r => ({ id: r.id, vaultId: v.id, type: r.type, ref: r.ref || '', wk: boxIn(r.wk), iv: unb64(r.iv), ct: unb64(r.ct) })),
     }));
   }
 
-  return { KDF_ITER, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, closeSession,
+  return { KDF_ITER, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
     sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, packVault, makePackage, readPackage };
 })();
 
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.1.0';
+const APP_VERSION = '0.2.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -439,7 +444,7 @@ const Store = (() => {
 })();
 
 // ---------- state ----------
-const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null };
+const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false };
 const E = { note: null, savedKey: null, savedJSON: null, isNew: false, timer: null, chain: Promise.resolve(), mode: 'edit' };
 const contentKey = n => JSON.stringify({ ...n, updated: 0 });
 
@@ -458,11 +463,11 @@ function strength(p) {
 }
 function recoverySheet(v) {
   return ['VAULT NOTES RECOVERY SHEET', '==========================', '', 'Vault name:  ' + v.name, 'Created:     ' + new Date(v.created).toDateString(), '',
-    'Secret Key:  ' + v.sk, '', 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
+    'Secret Key:  ' + v.sk, '', v.hint ? 'Hint:        ' + v.hint : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
     'TO OPEN THIS VAULT ON A NEW DEVICE', '1. Open the Vault Notes app (a single HTML file) in any modern browser.',
     '2. Choose "Import package" and pick the backup file for this vault.', '3. Enter the Secret Key above and the passphrase.', '',
     'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
-    'Technical: format v1, AES-256-GCM, key from PBKDF2-HMAC-SHA-512 (' + v.header.kdf.iter.toLocaleString('en') + ' rounds) + HKDF with the Secret Key.'].join('\n');
+    'Technical: format v1, AES-256-GCM, key from PBKDF2-HMAC-SHA-512 (' + v.header.kdf.iter.toLocaleString('en') + ' rounds) + HKDF with the Secret Key.'].filter(l => l !== null).join('\n');
 }
 
 // ---------- vault data operations ----------
@@ -507,18 +512,24 @@ async function doSave() {
   const n = E.note; if (!n || !S.session) return;
   if (contentKey(n) === E.savedKey) return;
   if (!E.isNew && Date.now() - (S.lastSnap.get(n.id) || 0) > SNAP_MS) { await snapshot(n.id, JSON.parse(E.savedJSON)); S.lastSnap.set(n.id, Date.now()); }
+  if (E.isNew) S.lastSnap.set(n.id, Date.now());   // a brand-new note starts collecting versions after its first few minutes
   n.updated = Date.now();
   const copy = structuredClone(n);
   await persistNote(copy);
   E.isNew = false; E.savedKey = contentKey(copy); E.savedJSON = JSON.stringify(copy); S.notes.set(copy.id, copy);
-  setStatus(contentKey(n) === E.savedKey ? 'Saved and encrypted' : 'Editing…'); renderNav(); renderList();
+  setStatus(contentKey(n) === E.savedKey ? 'Saved and encrypted' : 'Editing…'); syncCounts(); renderNav(); renderList();
 }
 function saveCurrent() {
   clearTimeout(E.timer);
   E.chain = E.chain.then(doSave).catch(err => { setStatus('Not saved'); toast('Could not save: ' + (err && err.message || 'storage error') + '. Your text is still on screen.'); });
   return E.chain;
 }
-function touch() { S.lastActive = Date.now(); setStatus('Editing…'); clearTimeout(E.timer); E.timer = setTimeout(saveCurrent, 1200); }
+function touch() { S.lastActive = Date.now(); syncCounts(); setStatus('Editing…'); clearTimeout(E.timer); E.timer = setTimeout(saveCurrent, 1200); }
+function syncCounts() {
+  const n = E.note, a = $('#sum-fields'), b = $('#sum-atts'); if (!n) return;
+  if (a) a.textContent = 'Sensitive fields (' + n.fields.length + ')';
+  if (b) b.textContent = 'Files and photos (' + n.atts.length + ')';
+}
 function setStatus(t) { const s = $('#ed-status'); if (s) s.textContent = t; }
 
 async function enterVault(vault, session) {
@@ -607,19 +618,25 @@ function viewCreate() {
   const name = h('input', { id: 'cv-name', maxlength: 60, placeholder: 'Personal', autocomplete: 'off' });
   const p1 = h('input', { id: 'cv-pass', type: 'password', autocomplete: 'new-password' });
   const p2 = h('input', { id: 'cv-pass2', type: 'password', autocomplete: 'new-password' });
+  const hintIn = h('input', { id: 'cv-hint', maxlength: 120, autocomplete: 'off', placeholder: 'Optional' });
   const bar = h('i'), hint = h('div', { class: 'small muted', text: 'Six or more random words works well.' });
   const btn = h('button', { class: 'btn primary', type: 'submit', id: 'cv-go' }, 'Create vault');
   p1.addEventListener('input', () => { const s = strength(p1.value); bar.style.width = Math.min(100, s.bits) + '%'; bar.style.background = !s.ok ? 'var(--bad)' : s.bits < 65 ? 'var(--warn)' : 'var(--good)'; hint.textContent = s.label; });
   const form = h('form', { class: 'card' },
     h('label', {}, 'Vault name (visible before unlocking)', name),
-    h('label', {}, 'Passphrase', p1), h('div', { class: 'meter' }, bar), hint,
+    h('label', {}, 'Passphrase (spaces are allowed and count)', p1), h('div', { class: 'meter' }, bar), hint,
     h('label', {}, 'Passphrase again', p2),
+    h('label', {}, 'Hint (optional)', hintIn),
+    h('p', { class: 'small muted', text: 'The hint is shown on the unlock screen and is not encrypted. Anyone using this device can read it, so make it a reminder only you understand.' }),
     h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.view = 'picker'; render(); } }, 'Cancel'), btn));
   form.addEventListener('submit', busy(btn, 'Creating…', async () => {
     const nm = name.value.trim() || 'Personal';
     if (!strength(p1.value).ok) throw new Error('Choose a stronger passphrase first.');
     if (p1.value !== p2.value) throw new Error('The two passphrases do not match.');
+    const ht = hintIn.value.trim();
+    if (ht && ht.toLowerCase().includes(p1.value.toLowerCase())) throw new Error('The hint must not contain the passphrase itself.');
     const { vault, session } = await VN.createVault(nm, p1.value);
+    vault.hint = ht;
     await Store.putVault(vault); S.vaults = await Store.vaults();
     try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
     S.vault = vault; S.session = session; S.view = 'recovery'; render();
@@ -643,15 +660,18 @@ function viewRecovery() {
 function viewUnlock() {
   const v = S.vault;
   const pass = h('input', { id: 'ul-pass', type: 'password', autocomplete: 'current-password' });
-  const sk = !v.sk && h('input', { id: 'ul-sk', class: 'mono', placeholder: 'V1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
+  const sk = (!v.sk || S.askSK) && h('input', { id: 'ul-sk', class: 'mono', placeholder: 'V1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
   const btn = h('button', { class: 'btn primary', type: 'submit', id: 'ul-go' }, 'Unlock');
   const form = h('form', { class: 'card' },
     sk && h('label', {}, 'Secret Key (needed once on this device)', sk),
     h('label', {}, 'Passphrase', pass),
-    h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.vault = null; S.view = 'picker'; render(); } }, 'Back'), btn));
+    v.hint && h('p', { class: 'small', id: 'ul-hint' }, h('span', { class: 'muted', text: 'Hint: ' }), v.hint),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.vault = null; S.askSK = false; S.view = 'picker'; render(); } }, 'Back'), btn),
+    !sk && h('p', { class: 'small muted' }, 'Restored a backup made with a different Secret Key? ', h('button', { class: 'link', type: 'button', id: 'ul-othersk', onclick: () => { S.askSK = true; render(); } }, 'Enter that key')));
   form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
-    const session = await VN.openVault(v, pass.value, v.sk || sk.value);
-    if (!v.sk) { v.sk = VN.skEncode(VN.skDecode(sk.value)); await Store.putVault(v); }
+    const session = await VN.openVault(v, pass.value, sk ? sk.value : v.sk);
+    if (sk) { v.sk = VN.skEncode(VN.skDecode(sk.value)); await Store.putVault(v); }
+    S.askSK = false;
     await enterVault(v, session);
   }));
   setTimeout(() => (sk || pass).focus(), 0);
@@ -706,13 +726,13 @@ function renderNav() {
   const btn = (label, count, f, indent) => h('button', { 'aria-current': String(S.filter.kind === f.kind && S.filter.value === f.value), style: indent ? 'padding-left:' + (0.5 + indent * 0.8) + 'rem' : null,
     onclick: () => { S.filter = f; renderNav(); renderList(); } }, h('span', { text: label }), h('span', { class: 'count', text: count }));
   const trash = [...S.notes.values()].filter(n => n.trashedAt).length;
-  nav.replaceChildren(
+  nav.replaceChildren(...[
     btn('All notes', ns.length, { kind: 'all' }),
     folders.size ? h('h3', { text: 'Folders' }) : null,
     [...folders.keys()].sort().map(p => btn(matchMedia('(max-width:860px)').matches ? p : p.split('/').pop(), folders.get(p), { kind: 'folder', value: p }, p.split('/').length - 1)),
     tags.size ? h('h3', { text: 'Tags' }) : null,
     [...tags.keys()].sort().map(t => btn('#' + t, tags.get(t), { kind: 'tag', value: t })),
-    h('h3', { text: 'Bin' }), btn('Trash', trash, { kind: 'trash' }));
+    h('h3', { text: 'Bin' }), btn('Trash', trash, { kind: 'trash' })].flat().filter(Boolean));
 }
 function renderList() {
   const list = $('#list'); if (!list) return;
@@ -839,8 +859,8 @@ function renderEditor() {
       h('label', {}, 'Tags (comma separated)', h('input', { id: 'ed-tags', value: n.tags.join(', '), placeholder: 'e.g. tax, 2026', autocomplete: 'off', oninput: e => { n.tags = [...new Set(e.target.value.split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean))]; touch(); } }))),
     h('datalist', { id: 'folder-list' }, folders.map(f => h('option', { value: f }))),
     body,
-    h('details', { open: n.fields.length > 0 }, h('summary', { text: 'Sensitive fields (' + n.fields.length + ')' }), renderFields(n)),
-    h('details', { open: n.atts.length > 0 }, h('summary', { text: 'Files and photos (' + n.atts.length + ')' }), renderAtts(n)),
+    h('details', { open: n.fields.length > 0 }, h('summary', { id: 'sum-fields', text: 'Sensitive fields (' + n.fields.length + ')' }), renderFields(n)),
+    h('details', { open: n.atts.length > 0 }, h('summary', { id: 'sum-atts', text: 'Files and photos (' + n.atts.length + ')' }), renderAtts(n)),
     h('p', { class: 'small muted', text: 'Created ' + fmtDate(n.created) + (E.isNew ? '' : ' · last changed ' + fmtDate(n.updated)) })));
 }
 async function openHistory(n) {
@@ -889,10 +909,10 @@ async function openSettings() {
     return h('div', { class: 'stack' },
       h('label', {}, 'Lock automatically after no activity for', sel),
       h('h3', { text: 'Unlocking' }),
-      h('div', { class: 'row' }, b('pin', S.pin ? 'Change quick-lock PIN' : 'Set a quick-lock PIN'), S.pin && b('pinoff', 'Remove PIN'), b('pass', 'Change passphrase')),
+      h('div', { class: 'row' }, b('pin', S.pin ? 'Change quick-lock PIN' : 'Set a quick-lock PIN'), S.pin && b('pinoff', 'Remove PIN'), b('pass', 'Change passphrase'), b('hint', v.hint ? 'Edit hint' : 'Add a hint')),
       h('p', { class: 'small muted', text: 'A PIN only re-opens the vault during this session after a quick lock. Three wrong attempts, 12 hours, or closing the page all bring back the passphrase.' }),
       h('h3', { text: 'Recovery and backup' }),
-      h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('export', 'Export backup package')),
+      h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('export', 'Export backup package')),
       h('h3', { text: 'Vault' }),
       h('div', { class: 'row' }, b('rename', 'Rename'), b('delete', 'Delete vault', 'danger')),
       h('p', { class: 'small muted', text: est }),
@@ -924,6 +944,28 @@ async function openSettings() {
     if (!np) return;
     v.header = await VN.changePassphrase(v, S.session, np); await Store.putVault(v);
     return toast('Passphrase changed. Older backup packages still open with the old passphrase.');
+  }
+  if (act === 'hint') {
+    const ht = await modal('Passphrase hint', close => {
+      const i = h('input', { id: 'hint-in', value: v.hint || '', maxlength: 120, autocomplete: 'off' });
+      const f = h('form', { class: 'stack' }, h('label', {}, 'Hint (leave empty to remove it)', i),
+        h('p', { class: 'small muted', text: 'Shown on the unlock screen and not encrypted. Never put the passphrase itself here.' }),
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Save hint')));
+      f.addEventListener('submit', e => { e.preventDefault(); close({ text: i.value.trim() }); });
+      return f;
+    });
+    if (!ht) return;
+    v.hint = ht.text; await Store.putVault(v); return toast(ht.text ? 'Hint saved.' : 'Hint removed.');
+  }
+  if (act === 'newsk') {
+    const cur = await verifyPassphrase('Change the Secret Key', 'A new Secret Key replaces the current one on this device. Enter the passphrase to continue.'); if (!cur) return;
+    const nk = await VN.changeSecretKey(v, S.session, cur);
+    v.header = nk.header; v.sk = nk.sk; await Store.putVault(v);
+    return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: v.sk }),
+      h('div', { class: 'notice', text: 'Save this now and destroy the old recovery sheet. Backup packages made before this moment still need the old key, so export a fresh package too.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(v.sk, 'Secret Key copied') }, 'Copy key'),
+        h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'),
+        h('button', { class: 'btn primary', onclick: () => close() }, 'Done'))));
   }
   if (act === 'sk') {
     if (!await verifyPassphrase('Confirm it is you', 'Enter the passphrase to show the Secret Key.')) return;
