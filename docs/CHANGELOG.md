@@ -4,7 +4,11 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.18.1.
+**Release status:** the live web app is at 0.18.2.
+
+## 0.18.2 (1 Dec 2026)
+- When a device-to-device connection ends, the Send tab now says when and why, and keeps a short record of what the connection went through (for example the app going into the background), which can be copied.
+- When one device gives up on a connection it now closes it properly, so the other device shows it as ended too instead of appearing connected.
 
 ## 0.18.1 (1 Dec 2026) Send fixes
 - **Fixed:** on a phone, files or photos chosen for sending could be lost if the screen redrew while the photo picker was open, leaving the Send button greyed out. The file choosers now sit outside the redrawn area.

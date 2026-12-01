@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-gQwMVd9IqVKt4ls3im26w6AMwo/3wuKEpalpmbI2+X0=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-tt7qJWUE05m4dOA0+TbRGo05LLwUGDTn9SYRZCsdLkU=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-HLROJx2fHNO4+TK9GPay+T1mEC0NXjvK7FPRHAJDIY0=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-gmdP+d8QNB901I9aC243sl2fUYnfbnP3nYEJozL2BDc=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -817,13 +817,24 @@ const Peer = (() => {
     const FRAME = 12000, queues = new Map(), waiters = new Map(), parts = new Map();
     let dead = null, seq = 0, tap = null; const closers = [];
     try { ch.binaryType = 'arraybuffer'; } catch (e) {}
-    const fail = why => { if (dead) return; dead = new Error(why); for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); for (const f of closers) { try { f(dead); } catch (e) {} } };
-    ch.addEventListener('close', () => fail('The connection to the other device closed.'));
+    // a short record of what the connection went through, so a drop on a real device can be explained afterwards
+    const log = [], note = s => { log.push({ at: Date.now(), s }); if (log.length > 40) log.shift(); };
+    const seen = () => note(document.hidden ? 'this app went into the background' : 'this app came back to the front');
+    note('connected'); if (typeof document !== 'undefined') document.addEventListener('visibilitychange', seen);
+    const fail = why => {
+      if (dead) return; dead = new Error(why); note('ended: ' + why);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', seen);
+      for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); for (const f of closers) { try { f(dead); } catch (e) {} }
+      // close our side properly, so the other device sees the end too instead of believing it is still connected
+      try { ch.close(); } catch (e) {} try { pc.close(); } catch (e) {}
+    };
+    pc.addEventListener('iceconnectionstatechange', () => note('network path: ' + pc.iceConnectionState));
+    ch.addEventListener('close', () => fail('The other device closed the connection, or its page was closed or reloaded.'));
     ch.addEventListener('error', () => fail('The connection to the other device was lost.'));
     // "disconnected" is often a brief hiccup (a phone opening its photo picker, a WiFi blip) that mends itself, so give it time
     let wobble = null;
     pc.addEventListener('connectionstatechange', () => {
-      const st = pc.connectionState; clearTimeout(wobble);
+      const st = pc.connectionState; clearTimeout(wobble); if (!dead) note('connection: ' + st + (st === 'disconnected' ? ' (waiting up to 45 seconds for it to recover)' : ''));
       if (st === 'failed' || st === 'closed') fail('The connection to the other device was lost.');
       else if (st === 'disconnected') wobble = setTimeout(() => { if (pc.connectionState !== 'connected') fail('The connection to the other device was lost.'); }, 45000);
     });
@@ -864,8 +875,8 @@ const Peer = (() => {
         if (dead || ch.readyState !== 'open') throw dead || new Error('The connection to the other device closed.');
         ch.send(u8);
       },
-      get open() { return !dead; },
-      close() { fail('Closed.'); try { ch.close(); } catch (e) {} try { pc.close(); } catch (e) {} },
+      get open() { return !dead; }, log,
+      close() { fail('Closed.'); },
     };
   }
   const opened = (pc, ch) => new Promise((res, rej) => {
@@ -1561,7 +1572,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.18.1';
+const APP_VERSION = '0.18.2';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -3061,10 +3072,11 @@ async function openArchive(file) {
 // ---- direct transfer between two paired devices ----
 async function connectFiles() {
   const link = await pairDialog(); if (!link) return;
-  F.link = link; F.offer = null; F.inc = null; F.chain = Promise.resolve();
+  F.link = link; F.offer = null; F.inc = null; F.chain = Promise.resolve(); F.dropped = null;
   link.listen(m => { F.chain = F.chain.then(() => onFilesMsg(m)).catch(failIncoming); });
-  link.onclose(() => {
+  link.onclose(gone => {
     if (F.link !== link) return;
+    const why = gone && gone.message; F.dropped = why && why !== 'Closed.' ? { at: Date.now(), why, log: (link.log || []).slice() } : null;
     F.link = null; F.offer = null; if (F.textAck) F.textAck.reject(new Error('The connection to the other device closed.'));
     const err = new Error('The connection to the other device closed.');
     if (F.out) { F.out.accepted.reject(err); F.out.finished.reject(err); }
@@ -3274,7 +3286,10 @@ function viewSend() {
     statusCard('send'), resultCard('send'),
     h('div', { class: 'card' }, h('h2', { text: 'Connection' }),
       F.link ? [h('p', { id: 'f-linked', class: 'good', text: 'Connected to another device. Either one can send to the other.' }), checkLine(F.link, 'f-check')]
-             : h('p', { class: 'muted', text: 'Open this tab on both devices, on the same network, and pair them with a code.' }),
+             : [F.dropped ? h('div', { class: 'notice', id: 'f-dropped' }, h('div', { text: 'The connection ended at ' + new Date(F.dropped.at).toLocaleTimeString() + '. ' + F.dropped.why + ' Connect again to carry on.' }),
+                 h('details', {}, h('summary', { class: 'small', text: 'What the connection went through' }), h('div', { class: 'small mono', id: 'f-droplog', style: 'white-space:pre-wrap', text: F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\\n') }),
+                   h('div', {}, h('button', { class: 'btn small', onclick: () => copyText(F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\\n'), 'Copied') }, 'Copy')))) : null,
+               h('p', { class: 'muted', text: 'Open this tab on both devices, on the same network, and pair them with a code. Keep the app on screen on both; a phone that switches to another app or locks its screen for long loses the connection.' })],
       h('div', { class: 'row' }, F.link ? h('button', { class: 'btn', id: 'f-disconnect', onclick: disconnectFiles }, 'Disconnect') : h('button', { class: 'btn primary', id: 'f-connect', onclick: connectFiles }, 'Connect to a device'))),
     F.link ? pickCard('Files to send', h('div', { class: 'stack', style: 'gap:.6rem' },
       h('label', { class: 'check', for: 'f-sealed' }, h('input', { type: 'checkbox', id: 'f-sealed' }), 'Keep encrypted on arrival (you choose a passphrase; nothing readable is written on the other device)'),

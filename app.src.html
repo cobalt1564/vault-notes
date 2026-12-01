@@ -177,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.18.1';
+const APP_VERSION = '0.18.2';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1677,10 +1677,11 @@ async function openArchive(file) {
 // ---- direct transfer between two paired devices ----
 async function connectFiles() {
   const link = await pairDialog(); if (!link) return;
-  F.link = link; F.offer = null; F.inc = null; F.chain = Promise.resolve();
+  F.link = link; F.offer = null; F.inc = null; F.chain = Promise.resolve(); F.dropped = null;
   link.listen(m => { F.chain = F.chain.then(() => onFilesMsg(m)).catch(failIncoming); });
-  link.onclose(() => {
+  link.onclose(gone => {
     if (F.link !== link) return;
+    const why = gone && gone.message; F.dropped = why && why !== 'Closed.' ? { at: Date.now(), why, log: (link.log || []).slice() } : null;
     F.link = null; F.offer = null; if (F.textAck) F.textAck.reject(new Error('The connection to the other device closed.'));
     const err = new Error('The connection to the other device closed.');
     if (F.out) { F.out.accepted.reject(err); F.out.finished.reject(err); }
@@ -1890,7 +1891,10 @@ function viewSend() {
     statusCard('send'), resultCard('send'),
     h('div', { class: 'card' }, h('h2', { text: 'Connection' }),
       F.link ? [h('p', { id: 'f-linked', class: 'good', text: 'Connected to another device. Either one can send to the other.' }), checkLine(F.link, 'f-check')]
-             : h('p', { class: 'muted', text: 'Open this tab on both devices, on the same network, and pair them with a code.' }),
+             : [F.dropped ? h('div', { class: 'notice', id: 'f-dropped' }, h('div', { text: 'The connection ended at ' + new Date(F.dropped.at).toLocaleTimeString() + '. ' + F.dropped.why + ' Connect again to carry on.' }),
+                 h('details', {}, h('summary', { class: 'small', text: 'What the connection went through' }), h('div', { class: 'small mono', id: 'f-droplog', style: 'white-space:pre-wrap', text: F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\n') }),
+                   h('div', {}, h('button', { class: 'btn small', onclick: () => copyText(F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\n'), 'Copied') }, 'Copy')))) : null,
+               h('p', { class: 'muted', text: 'Open this tab on both devices, on the same network, and pair them with a code. Keep the app on screen on both; a phone that switches to another app or locks its screen for long loses the connection.' })],
       h('div', { class: 'row' }, F.link ? h('button', { class: 'btn', id: 'f-disconnect', onclick: disconnectFiles }, 'Disconnect') : h('button', { class: 'btn primary', id: 'f-connect', onclick: connectFiles }, 'Connect to a device'))),
     F.link ? pickCard('Files to send', h('div', { class: 'stack', style: 'gap:.6rem' },
       h('label', { class: 'check', for: 'f-sealed' }, h('input', { type: 'checkbox', id: 'f-sealed' }), 'Keep encrypted on arrival (you choose a passphrase; nothing readable is written on the other device)'),

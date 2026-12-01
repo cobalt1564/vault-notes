@@ -37,13 +37,24 @@ const Peer = (() => {
     const FRAME = 12000, queues = new Map(), waiters = new Map(), parts = new Map();
     let dead = null, seq = 0, tap = null; const closers = [];
     try { ch.binaryType = 'arraybuffer'; } catch (e) {}
-    const fail = why => { if (dead) return; dead = new Error(why); for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); for (const f of closers) { try { f(dead); } catch (e) {} } };
-    ch.addEventListener('close', () => fail('The connection to the other device closed.'));
+    // a short record of what the connection went through, so a drop on a real device can be explained afterwards
+    const log = [], note = s => { log.push({ at: Date.now(), s }); if (log.length > 40) log.shift(); };
+    const seen = () => note(document.hidden ? 'this app went into the background' : 'this app came back to the front');
+    note('connected'); if (typeof document !== 'undefined') document.addEventListener('visibilitychange', seen);
+    const fail = why => {
+      if (dead) return; dead = new Error(why); note('ended: ' + why);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', seen);
+      for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); for (const f of closers) { try { f(dead); } catch (e) {} }
+      // close our side properly, so the other device sees the end too instead of believing it is still connected
+      try { ch.close(); } catch (e) {} try { pc.close(); } catch (e) {}
+    };
+    pc.addEventListener('iceconnectionstatechange', () => note('network path: ' + pc.iceConnectionState));
+    ch.addEventListener('close', () => fail('The other device closed the connection, or its page was closed or reloaded.'));
     ch.addEventListener('error', () => fail('The connection to the other device was lost.'));
     // "disconnected" is often a brief hiccup (a phone opening its photo picker, a WiFi blip) that mends itself, so give it time
     let wobble = null;
     pc.addEventListener('connectionstatechange', () => {
-      const st = pc.connectionState; clearTimeout(wobble);
+      const st = pc.connectionState; clearTimeout(wobble); if (!dead) note('connection: ' + st + (st === 'disconnected' ? ' (waiting up to 45 seconds for it to recover)' : ''));
       if (st === 'failed' || st === 'closed') fail('The connection to the other device was lost.');
       else if (st === 'disconnected') wobble = setTimeout(() => { if (pc.connectionState !== 'connected') fail('The connection to the other device was lost.'); }, 45000);
     });
@@ -84,8 +95,8 @@ const Peer = (() => {
         if (dead || ch.readyState !== 'open') throw dead || new Error('The connection to the other device closed.');
         ch.send(u8);
       },
-      get open() { return !dead; },
-      close() { fail('Closed.'); try { ch.close(); } catch (e) {} try { pc.close(); } catch (e) {} },
+      get open() { return !dead; }, log,
+      close() { fail('Closed.'); },
     };
   }
   const opened = (pc, ch) => new Promise((res, rej) => {
