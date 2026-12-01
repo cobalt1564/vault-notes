@@ -1,0 +1,1249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vault Notes</title>
+<style>
+/* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
+   system fonts only (a private notes app loads nothing from outside). */
+:root{
+  --bg:#edf1f2; --surface:#ffffff; --sunk:#e3e9eb; --ink:#14232a; --muted:#566870; --line:#cfd8dc;
+  --accent:#0d5c70; --accent-ink:#ffffff; --good:#1b7446; --warn:#8f5200; --bad:#b0271f;
+  --body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0e161a; --surface:#162127; --sunk:#101a1f; --ink:#e3ebee; --muted:#93a5ad; --line:#2a3a42;
+    --accent:#62c3d8; --accent-ink:#04252d; --good:#5fcf95; --warn:#e9a94a; --bad:#ff8a80;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0e161a; --surface:#162127; --sunk:#101a1f; --ink:#e3ebee; --muted:#93a5ad; --line:#2a3a42;
+  --accent:#62c3d8; --accent-ink:#04252d; --good:#5fcf95; --warn:#e9a94a; --bad:#ff8a80;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 var(--body);-webkit-text-size-adjust:100%}
+h1,h2,h3{margin:0;text-wrap:balance;line-height:1.2}
+h1{font-size:1.5rem} h2{font-size:1.15rem} h3{font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+p{margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:.6rem .7rem;width:100%;min-width:0}
+textarea{resize:vertical}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+label{display:grid;gap:.3rem;font-size:.85rem;color:var(--muted)}
+label>input,label>select{color:var(--ink);font-size:1rem}
+.btn{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:.55rem .9rem;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.danger{color:var(--bad);border-color:var(--bad)}
+.btn.small{padding:.3rem .6rem;font-size:.85rem}
+.btn:disabled{opacity:.5;cursor:default}
+.link{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline;cursor:pointer}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.row.end{justify-content:flex-end}
+.stack{display:grid;gap:.9rem}
+.muted{color:var(--muted)} .small{font-size:.85rem}
+.bad{color:var(--bad)} .good{color:var(--good)} .warn{color:var(--warn)}
+.mono{font-family:var(--mono)}
+
+/* centred screens: picker, create, unlock */
+.screen{max-width:34rem;margin:0 auto;padding:1.5rem 1rem 3rem;display:grid;gap:1.2rem}
+.brand{display:flex;align-items:baseline;gap:.6rem;justify-content:space-between}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:1rem;display:grid;gap:.7rem}
+.vault{display:grid;grid-template-columns:1fr auto;gap:.5rem;align-items:center}
+.vault .name{font-weight:600;font-size:1.05rem;overflow-wrap:anywhere}
+.pill{display:inline-block;font-size:.75rem;border:1px solid currentColor;border-radius:99px;padding:.05rem .5rem}
+.notice{border-left:3px solid var(--warn);background:var(--sunk);padding:.6rem .8rem;border-radius:0 8px 8px 0;font-size:.9rem}
+.sk{font:600 1.1rem/1.5 var(--mono);letter-spacing:.04em;background:var(--sunk);border:1px dashed var(--line);border-radius:8px;padding:.8rem;overflow-wrap:anywhere;text-align:center}
+.meter{height:6px;border-radius:3px;background:var(--sunk);overflow:hidden}
+.meter>i{display:block;height:100%;background:var(--bad);width:0;transition:width .15s}
+.check{display:flex;gap:.5rem;align-items:flex-start;color:var(--ink);font-size:.95rem}
+.check input{width:auto;margin-top:.25rem}
+
+/* the unlocked app */
+.app{height:100%;display:grid;grid-template-rows:auto 1fr;min-height:0}
+.top{display:flex;gap:.5rem;align-items:center;padding:.5rem .75rem;background:var(--surface);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.top .vname{font-weight:700;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45vw}
+.top input[type=search]{flex:1 1 10rem;padding:.45rem .6rem}
+.panes{display:grid;grid-template-columns:13rem 19rem 1fr;min-height:0}
+.nav,.list,.editor{min-height:0;overflow:auto}
+.nav{border-right:1px solid var(--line);padding:.6rem;display:flex;flex-direction:column;gap:.15rem}
+.nav h3{margin:.7rem .4rem .2rem}
+.nav button{all:unset;box-sizing:border-box;display:flex;justify-content:space-between;gap:.5rem;padding:.4rem .5rem;border-radius:6px;cursor:pointer;font-size:.95rem;white-space:nowrap}
+.nav button span:first-child{overflow:hidden;text-overflow:ellipsis}
+.nav button:hover{background:var(--sunk)}
+.nav button[aria-current=true]{background:var(--accent);color:var(--accent-ink)}
+.nav button:focus-visible{outline:2px solid var(--accent)}
+.nav .count{opacity:.7;font-variant-numeric:tabular-nums;font-size:.8rem}
+.list{border-right:1px solid var(--line);background:var(--sunk)}
+.list button.item{all:unset;box-sizing:border-box;display:grid;gap:.15rem;width:100%;padding:.7rem .8rem;border-bottom:1px solid var(--line);cursor:pointer}
+.list button.item:hover,.list button.item[aria-current=true]{background:var(--surface)}
+.list button.item[aria-current=true]{box-shadow:inset 3px 0 0 var(--accent)}
+.list button.item:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.item .t{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .s{color:var(--muted);font-size:.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .m{color:var(--muted);font-size:.75rem;display:flex;gap:.5rem;justify-content:space-between}
+.empty{padding:2rem 1rem;color:var(--muted);text-align:center}
+.editor{background:var(--surface);display:flex;flex-direction:column}
+.ebar{display:flex;gap:.4rem;align-items:center;padding:.5rem .75rem;border-bottom:1px solid var(--line);flex-wrap:wrap;position:sticky;top:0;background:var(--surface);z-index:1}
+.ebar .status{margin-right:auto;font-size:.8rem;color:var(--muted)}
+.ebody{padding:.9rem;display:grid;gap:.8rem;max-width:46rem;width:100%}
+#ed-title{font-size:1.3rem;font-weight:700;border-color:transparent;padding-left:0}
+#ed-title:focus{border-color:var(--line);padding-left:.7rem}
+.meta{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
+#ed-body{min-height:42vh;line-height:1.55}
+.read{min-height:20vh;display:grid;gap:.35rem;align-content:start;overflow-wrap:anywhere}
+.read h2,.read h3{margin-top:.5rem;text-transform:none;letter-spacing:0;color:var(--ink)}
+.read h3{font-size:1.05rem}
+.read .todo{display:flex;gap:.5rem;align-items:flex-start}
+.read .todo input{width:auto;margin-top:.3rem}
+.read .done span{text-decoration:line-through;color:var(--muted)}
+.read .li{padding-left:1rem;text-indent:-.8rem}
+details{border:1px solid var(--line);border-radius:10px;padding:.6rem .8rem}
+details>summary{cursor:pointer;font-weight:600}
+details>.stack{margin-top:.7rem}
+.frow{display:grid;grid-template-columns:1fr 1.4fr auto;gap:.4rem;align-items:center}
+.arow{display:grid;grid-template-columns:1fr auto;gap:.4rem;align-items:center;padding:.3rem 0;border-bottom:1px solid var(--line)}
+.arow .n{overflow-wrap:anywhere}
+.backonly{display:none}
+
+.backdrop{position:fixed;inset:0;background:rgba(5,15,20,.55);display:grid;place-items:center;padding:1rem;z-index:10}
+.modal{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:1.1rem;width:min(34rem,100%);max-height:90%;overflow:auto;display:grid;gap:.9rem}
+.modal img{max-width:100%;border-radius:8px}
+.modal pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--sunk);padding:.7rem;border-radius:8px;margin:0;font:inherit;max-height:40vh;overflow:auto}
+.vlist{display:grid;gap:.3rem;max-height:30vh;overflow:auto}
+.vlist button[aria-current=true]{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.vlist button{text-align:left;white-space:normal}
+#toast{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:.6rem 1rem;border-radius:99px;font-size:.9rem;max-width:calc(100% - 2rem);z-index:20;display:none}
+#toast.on{display:block}
+
+@media (max-width:860px){
+  .panes{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  .nav{flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);padding:.45rem .6rem;gap:.35rem}
+  .nav h3{display:none}
+  .nav button{border:1px solid var(--line);border-radius:99px;padding:.25rem .7rem;flex:none}
+  .list{border-right:0}
+  .app[data-pane=editor] .nav,.app[data-pane=editor] .list{display:none}
+  .app[data-pane=editor] .panes{grid-template-rows:1fr}
+  .app[data-pane=list] .editor{display:none}
+  .backonly{display:inline-block}
+  .frow{grid-template-columns:1fr}
+  .meta{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app" style="height:100%"></div>
+<div id="modal-root"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+// Vault Notes crypto core, format v1. Uses only the browser's built-in Web Crypto.
+// Layout: passphrase + Secret Key -> KEK -> wraps random master key (MK)
+//         MK -> wrap key -> wraps a fresh random key per item -> encrypts the item.
+const VN = (() => {
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const C = globalThis.crypto, subtle = C.subtle;
+  const rand = n => C.getRandomValues(new Uint8Array(n));
+  const KDF_ITER = 1000000;
+  const PBKDF = 'PBKDF2-SHA512+HKDF', ARGON = 'Argon2id+HKDF';
+  const ARGON_PARAMS = { alg: ARGON, m: 65536, t: 3, p: 1 };      // 64 MiB of memory, 3 passes
+  let argon2 = null;                                             // supplied by the page: ({password, salt, m, t, p}) -> 32 bytes
+  const setArgon2 = fn => { argon2 = fn; };
+  const defaultKdf = () => argon2 ? { ...ARGON_PARAMS } : { alg: PBKDF, iter: KDF_ITER };
+  const kdfParams = k => { const { salt, ...rest } = k; return rest; };
+  const FORMAT = 'vaultnotes-package';
+
+  function concat(...arrs) {
+    const out = new Uint8Array(arrs.reduce((n, a) => n + a.length, 0));
+    let o = 0; for (const a of arrs) { out.set(a, o); o += a.length; }
+    return out;
+  }
+  function b64(u8) {
+    let s = ''; const CH = 0x8000;
+    for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+    return btoa(s);
+  }
+  function unb64(s) {
+    const b = atob(s), u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    return u;
+  }
+  function uuid() {
+    const r = rand(16); r[6] = (r[6] & 0x0f) | 0x40; r[8] = (r[8] & 0x3f) | 0x80;
+    const h = [...r].map(x => x.toString(16).padStart(2, '0')).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+
+  // ---- Secret Key: 128 random bits, shown as Crockford base32 ----
+  const B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  function skEncode(bytes) {
+    let bits = 0n; for (const b of bytes) bits = (bits << 8n) | BigInt(b);
+    bits <<= 2n; // 128 -> 130 bits = 26 chars
+    let s = ''; for (let i = 25; i >= 0; i--) s += B32[Number((bits >> BigInt(i * 5)) & 31n)];
+    return 'V1-' + s.match(/.{1,5}/g).join('-');
+  }
+  function skDecode(str) {
+    let s = String(str || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+    if (s.length === 28 && s.startsWith('V1')) s = s.slice(2);
+    s = s.replace(/O/g, '0').replace(/[IL]/g, '1');
+    if (s.length !== 26) throw new Error('The Secret Key should be 26 characters after "V1".');
+    let bits = 0n;
+    for (const ch of s) {
+      const v = B32.indexOf(ch);
+      if (v < 0) throw new Error('The Secret Key contains a character that is never used: ' + ch);
+      bits = (bits << 5n) | BigInt(v);
+    }
+    if (bits & 3n) throw new Error('The Secret Key has a typo in it.');
+    bits >>= 2n;
+    const out = new Uint8Array(16);
+    for (let i = 15; i >= 0; i--) { out[i] = Number(bits & 255n); bits >>= 8n; }
+    return out;
+  }
+
+  // ---- key derivation ----
+  async function deriveKEK(pass, skBytes, header, vaultId) {
+    const pw = enc.encode(pass.normalize('NFKC')), k = header.kdf;
+    let stretched;
+    if (header.v === 1 && k.alg === PBKDF) {
+      const pk = await subtle.importKey('raw', pw, 'PBKDF2', false, ['deriveBits']);
+      stretched = new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-512', salt: k.salt, iterations: k.iter }, pk, 256));
+    } else if (header.v === 1 && k.alg === ARGON) {
+      if (!argon2) throw new Error('This vault is protected with Argon2id, which this page is not able to run.');
+      stretched = new Uint8Array(await argon2({ password: pw, salt: k.salt, m: k.m, t: k.t, p: k.p }));
+      if (stretched.length !== 32) throw new Error('Argon2id returned an unexpected result.');
+    } else throw new Error('This vault uses a newer format than this app understands.');
+    const ikm = concat(stretched, skBytes);
+    const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+    stretched.fill(0); ikm.fill(0);
+    return subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-512', salt: header.kdf.salt, info: enc.encode('vaultnotes/v1/kek/' + vaultId) },
+      hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function gcmEnc(key, data, aad) {
+    const iv = rand(12);
+    const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, data));
+    return { iv, ct };
+  }
+  async function gcmDec(key, box, aad) {
+    return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: box.iv, additionalData: enc.encode(aad) }, key, box.ct));
+  }
+  async function sessionFromMK(vaultId, mk) {
+    const hk = await subtle.importKey('raw', mk, 'HKDF', false, ['deriveKey']);
+    const wrapKey = await subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-512', salt: new Uint8Array(32), info: enc.encode('vaultnotes/v1/wrap/' + vaultId) },
+      hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    return { vaultId, mk, wrapKey };
+  }
+  async function makeHeader(vaultId, pass, skBytes, mk, kdf) {
+    const header = { v: 1, kdf: { ...(kdf || defaultKdf()), salt: rand(16) } };
+    const kek = await deriveKEK(pass, skBytes, header, vaultId);
+    header.mk = await gcmEnc(kek, mk, 'mk|' + vaultId);
+    return header;
+  }
+
+  // ---- vault lifecycle ----
+  async function createVault(name, pass, opts = {}) {
+    const id = uuid(), skBytes = rand(16), mk = rand(32);
+    const header = await makeHeader(id, pass, skBytes, mk, opts.kdf || (opts.iter ? { alg: PBKDF, iter: opts.iter } : null));
+    const vault = { id, name, created: Date.now(), header, sk: skEncode(skBytes), settings: { autoLock: 5 } };
+    return { vault, session: await sessionFromMK(id, mk) };
+  }
+  async function openVault(vault, pass, skString) {
+    const skBytes = skDecode(skString);
+    const kek = await deriveKEK(pass, skBytes, vault.header, vault.id);
+    let mk;
+    try { mk = await gcmDec(kek, vault.header.mk, 'mk|' + vault.id); }
+    catch (e) { throw new Error('That passphrase and Secret Key do not open this vault.'); }
+    return sessionFromMK(vault.id, mk);
+  }
+  async function changePassphrase(vault, session, newPass) {
+    return makeHeader(vault.id, newPass, skDecode(vault.sk), session.mk, kdfParams(vault.header.kdf));
+  }
+  async function changeSecretKey(vault, session, pass) {
+    const skBytes = rand(16);
+    const header = await makeHeader(vault.id, pass, skBytes, session.mk, kdfParams(vault.header.kdf));
+    return { header, sk: skEncode(skBytes) };
+  }
+  // re-lock the same master key under Argon2id (the passphrase and Secret Key stay the same)
+  async function upgradeKdf(vault, session, pass) {
+    if (!argon2) throw new Error('Argon2id is not able to run on this page.');
+    return makeHeader(vault.id, pass, skDecode(vault.sk), session.mk, { ...ARGON_PARAMS });
+  }
+  function closeSession(session) { if (session && session.mk) session.mk.fill(0); }
+
+  // ---- items ----
+  const aadFor = (s, id, type) => s.vaultId + '|' + id + '|' + type;
+  async function sealItem(session, id, type, bytes) {
+    const raw = rand(32);
+    const key = await subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+    const aad = aadFor(session, id, type);
+    const wk = await gcmEnc(session.wrapKey, raw, 'key|' + aad);
+    raw.fill(0);
+    const body = await gcmEnc(key, bytes, aad);
+    return { wk, iv: body.iv, ct: body.ct };
+  }
+  async function openItem(session, rec) {
+    const aad = aadFor(session, rec.id, rec.type);
+    const raw = await gcmDec(session.wrapKey, rec.wk, 'key|' + aad);
+    const key = await subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+    raw.fill(0);
+    return gcmDec(key, { iv: rec.iv, ct: rec.ct }, aad);
+  }
+  const sealJSON = (s, id, type, obj) => sealItem(s, id, type, enc.encode(JSON.stringify(obj)));
+  const openJSON = async (s, rec) => JSON.parse(dec.decode(await openItem(s, rec)));
+
+  // ---- PIN quick re-lock (memory only; never written to storage) ----
+  async function pinKey(pin, salt) {
+    const pk = await subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveKey']);
+    return subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 300000 }, pk,
+      { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function pinWrap(session, pin) {
+    const salt = rand(16);
+    return { salt, box: await gcmEnc(await pinKey(pin, salt), session.mk, 'pin|' + session.vaultId), vaultId: session.vaultId };
+  }
+  async function pinUnwrap(wrap, pin) {
+    const mk = await gcmDec(await pinKey(pin, wrap.salt), wrap.box, 'pin|' + wrap.vaultId);
+    return sessionFromMK(wrap.vaultId, mk);
+  }
+
+  // ---- biometric unlock: a passkey's PRF output (released by the device's secure hardware) wraps a key ----
+  async function bioKey(vaultId, mode, prfOut, extra) {
+    const ikm = extra ? concat(prfOut, extra) : prfOut;
+    const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+    return subtle.deriveKey({ name: 'HKDF', hash: 'SHA-512', salt: new Uint8Array(32), info: enc.encode('vaultnotes/v1/bio/' + mode + '/' + vaultId) },
+      hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function pinStretch(pin, salt) {
+    const pk = await subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 300000 }, pk, 256));
+  }
+  // modes 'bio' and 'bio+pin': the biometric key (plus PIN) opens the master key directly
+  async function bioWrapMK(session, prfOut, pin) {
+    const mode = pin ? 'bio+pin' : 'bio', pinSalt = pin ? rand(16) : null;
+    const key = await bioKey(session.vaultId, mode, prfOut, pin ? await pinStretch(pin, pinSalt) : null);
+    return { mode, pinSalt, box: await gcmEnc(key, session.mk, 'bio|' + mode + '|' + session.vaultId) };
+  }
+  async function bioUnwrapMK(vaultId, bio, prfOut, pin) {
+    const key = await bioKey(vaultId, bio.mode, prfOut, bio.mode === 'bio+pin' ? await pinStretch(pin || '', bio.pinSalt) : null);
+    let mk;
+    try { mk = await gcmDec(key, bio.box, 'bio|' + bio.mode + '|' + vaultId); }
+    catch (e) { throw new Error(bio.mode === 'bio+pin' ? 'Wrong PIN.' : 'The biometric key did not open this vault.'); }
+    return sessionFromMK(vaultId, mk);
+  }
+  // mode 'bio+pass': the biometric key guards the Secret Key; the passphrase is still required
+  async function bioWrapSK(vaultId, prfOut, sk) {
+    return gcmEnc(await bioKey(vaultId, 'bio+pass', prfOut), enc.encode(sk), 'sk|' + vaultId);
+  }
+  async function bioUnwrapSK(vaultId, box, prfOut) {
+    try { return dec.decode(await gcmDec(await bioKey(vaultId, 'bio+pass', prfOut), box, 'sk|' + vaultId)); }
+    catch (e) { throw new Error('The biometric key did not release the Secret Key.'); }
+  }
+
+  // ---- migration package: ciphertext only, never the Secret Key ----
+  const boxOut = b => ({ iv: b64(b.iv), ct: b64(b.ct) });
+  const boxIn = b => ({ iv: unb64(b.iv), ct: unb64(b.ct) });
+  function packVault(vault, items) {
+    const h = vault.header;
+    return {
+      id: vault.id, name: vault.name, created: vault.created, hint: vault.hint || '',
+      header: { v: h.v, kdf: { ...kdfParams(h.kdf), salt: b64(h.kdf.salt) }, mk: boxOut(h.mk) },
+      items: items.map(r => ({ id: r.id, type: r.type, ref: r.ref || '', wk: boxOut(r.wk), iv: b64(r.iv), ct: b64(r.ct) })),
+    };
+  }
+  function makePackage(packed) {
+    return JSON.stringify({ format: FORMAT, v: 1, exported: new Date().toISOString(), vaults: packed });
+  }
+  function readPackage(text) {
+    let p;
+    try { p = JSON.parse(text); } catch (e) { throw new Error('That file is not a Vault Notes package.'); }
+    if (!p || p.format !== FORMAT) throw new Error('That file is not a Vault Notes package.');
+    if (p.v !== 1) throw new Error('That package was made by a newer version of the app.');
+    return p.vaults.map(v => ({
+      vault: {
+        id: v.id, name: v.name, created: v.created, hint: typeof v.hint === 'string' ? v.hint.slice(0, 120) : '',
+        header: { v: v.header.v, kdf: { ...v.header.kdf, salt: unb64(v.header.kdf.salt) }, mk: boxIn(v.header.mk) },
+      },
+      items: v.items.map(r => ({ id: r.id, vaultId: v.id, type: r.type, ref: r.ref || '', wk: boxIn(r.wk), iv: unb64(r.iv), ct: unb64(r.ct) })),
+    }));
+  }
+
+  return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
+    sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage };
+})();
+
+</script>
+<script>
+/* Argon2id: hash-wasm 4.12.0 (MIT), bundled so nothing is fetched at run time */
+/*!
+ * hash-wasm (https://www.npmjs.com/package/hash-wasm)
+ * (c) Dani Biro
+ * @license MIT
+ */
+
+!function(A,I){"object"==typeof exports&&"undefined"!=typeof module?I(exports):"function"==typeof define&&define.amd?define(["exports"],I):I((A="undefined"!=typeof globalThis?globalThis:A||self).hashwasm=A.hashwasm||{})}(this,(function(A){"use strict";function I(A,I,i,C){return new(i||(i=Promise))((function(g,Q){function B(A){try{e(C.next(A))}catch(A){Q(A)}}function h(A){try{e(C.throw(A))}catch(A){Q(A)}}function e(A){var I;A.done?g(A.value):(I=A.value,I instanceof i?I:new i((function(A){A(I)}))).then(B,h)}e((C=C.apply(A,I||[])).next())}))}"function"==typeof SuppressedError&&SuppressedError;var i,C={name:"argon2",data:"AGFzbQEAAAABKQVgAX8Bf2AAAX9gEH9/f39/f39/f39/f39/f38AYAR/f39/AGACf38AAwYFAAECAwQFBgEBAoCAAgYIAX8BQZCoBAsHQQQGbWVtb3J5AgASSGFzaF9TZXRNZW1vcnlTaXplAAAOSGFzaF9HZXRCdWZmZXIAAQ5IYXNoX0NhbGN1bGF0ZQAECvEyBVgBAn9BACEBAkAgAEEAKAKICCICRg0AAkAgACACayIAQRB2IABBgIB8cSAASWoiAEAAQX9HDQBB/wHADwtBACEBQQBBACkDiAggAEEQdK18NwOICAsgAcALcAECfwJAQQAoAoAIIgANAEEAPwBBEHQiADYCgAhBACgCiAgiAUGAgCBGDQACQEGAgCAgAWsiAEEQdiAAQYCAfHEgAElqIgBAAEF/Rw0AQQAPC0EAQQApA4gIIABBEHStfDcDiAhBACgCgAghAAsgAAvcDgECfiAAIAQpAwAiECAAKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACAMIBAgDCkDAIVCIIkiEDcDACAIIBAgCCkDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgBCAQIAQpAwCFQiiJIhA3AwAgACAQIAApAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIAwgECAMKQMAhUIwiSIQNwMAIAggECAIKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAEIBAgBCkDAIVCAYk3AwAgASAFKQMAIhAgASkDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgDSAQIA0pAwCFQiCJIhA3AwAgCSAQIAkpAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIAUgECAFKQMAhUIoiSIQNwMAIAEgECABKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACANIBAgDSkDAIVCMIkiEDcDACAJIBAgCSkDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgBSAQIAUpAwCFQgGJNwMAIAIgBikDACIQIAIpAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIA4gECAOKQMAhUIgiSIQNwMAIAogECAKKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACAGIBAgBikDAIVCKIkiEDcDACACIBAgAikDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgDiAQIA4pAwCFQjCJIhA3AwAgCiAQIAopAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIAYgECAGKQMAhUIBiTcDACADIAcpAwAiECADKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACAPIBAgDykDAIVCIIkiEDcDACALIBAgCykDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgByAQIAcpAwCFQiiJIhA3AwAgAyAQIAMpAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIA8gECAPKQMAhUIwiSIQNwMAIAsgECALKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAHIBAgBykDAIVCAYk3AwAgACAFKQMAIhAgACkDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgDyAQIA8pAwCFQiCJIhA3AwAgCiAQIAopAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIAUgECAFKQMAhUIoiSIQNwMAIAAgECAAKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAPIBAgDykDAIVCMIkiEDcDACAKIBAgCikDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgBSAQIAUpAwCFQgGJNwMAIAEgBikDACIQIAEpAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIAwgECAMKQMAhUIgiSIQNwMAIAsgECALKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACAGIBAgBikDAIVCKIkiEDcDACABIBAgASkDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgDCAQIAwpAwCFQjCJIhA3AwAgCyAQIAspAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIAYgECAGKQMAhUIBiTcDACACIAcpAwAiECACKQMAIhF8IBFCAYZC/v///x+DIBBC/////w+DfnwiEDcDACANIBAgDSkDAIVCIIkiEDcDACAIIBAgCCkDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgByAQIAcpAwCFQiiJIhA3AwAgAiAQIAIpAwAiEXwgEEL/////D4MgEUIBhkL+////H4N+fCIQNwMAIA0gECANKQMAhUIwiSIQNwMAIAggECAIKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAHIBAgBykDAIVCAYk3AwAgAyAEKQMAIhAgAykDACIRfCARQgGGQv7///8fgyAQQv////8Pg358IhA3AwAgDiAQIA4pAwCFQiCJIhA3AwAgCSAQIAkpAwAiEXwgEUIBhkL+////H4MgEEL/////D4N+fCIQNwMAIAQgECAEKQMAhUIoiSIQNwMAIAMgECADKQMAIhF8IBBC/////w+DIBFCAYZC/v///x+DfnwiEDcDACAOIBAgDikDAIVCMIkiEDcDACAJIBAgCSkDACIRfCAQQv////8PgyARQgGGQv7///8fg358IhA3AwAgBCAQIAQpAwCFQgGJNwMAC98aAQN/QQAhBEEAIAIpAwAgASkDAIU3A5AIQQAgAikDCCABKQMIhTcDmAhBACACKQMQIAEpAxCFNwOgCEEAIAIpAxggASkDGIU3A6gIQQAgAikDICABKQMghTcDsAhBACACKQMoIAEpAyiFNwO4CEEAIAIpAzAgASkDMIU3A8AIQQAgAikDOCABKQM4hTcDyAhBACACKQNAIAEpA0CFNwPQCEEAIAIpA0ggASkDSIU3A9gIQQAgAikDUCABKQNQhTcD4AhBACACKQNYIAEpA1iFNwPoCEEAIAIpA2AgASkDYIU3A/AIQQAgAikDaCABKQNohTcD+AhBACACKQNwIAEpA3CFNwOACUEAIAIpA3ggASkDeIU3A4gJQQAgAikDgAEgASkDgAGFNwOQCUEAIAIpA4gBIAEpA4gBhTcDmAlBACACKQOQASABKQOQAYU3A6AJQQAgAikDmAEgASkDmAGFNwOoCUEAIAIpA6ABIAEpA6ABhTcDsAlBACACKQOoASABKQOoAYU3A7gJQQAgAikDsAEgASkDsAGFNwPACUEAIAIpA7gBIAEpA7gBhTcDyAlBACACKQPAASABKQPAAYU3A9AJQQAgAikDyAEgASkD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",hash:"e4cdc523"};class g{constructor(){this.mutex=Promise.resolve()}lock(){let A=()=>{};return this.mutex=this.mutex.then((()=>new Promise(A))),new Promise((I=>{A=I}))}dispatch(A){return I(this,void 0,void 0,(function*(){const I=yield this.lock();try{return yield Promise.resolve(A())}finally{I()}}))}}const Q="undefined"!=typeof globalThis?globalThis:"undefined"!=typeof self?self:"undefined"!=typeof window?window:global,B=null!==(i=Q.Buffer)&&void 0!==i?i:null,h=Q.TextEncoder?new Q.TextEncoder:null;function e(A,I){return(15&A)+(A>>6|A>>3&8)<<4|(15&I)+(I>>6|I>>3&8)}function w(A,I){const i=I.length>>1;for(let C=0;C<i;C++){const i=C<<1;A[C]=e(I.charCodeAt(i),I.charCodeAt(i+1))}}const t="a".charCodeAt(0)-10,o="0".charCodeAt(0);function E(A,I,i){let C=0;for(let g=0;g<i;g++){let i=I[g]>>>4;A[C++]=i>9?i+t:i+o,i=15&I[g],A[C++]=i>9?i+t:i+o}return String.fromCharCode.apply(null,A)}const n=null!==B?A=>{if("string"==typeof A){const I=B.from(A,"utf8");return new Uint8Array(I.buffer,I.byteOffset,I.length)}if(B.isBuffer(A))return new Uint8Array(A.buffer,A.byteOffset,A.length);if(ArrayBuffer.isView(A))return new Uint8Array(A.buffer,A.byteOffset,A.byteLength);throw new Error("Invalid data type!")}:A=>{if("string"==typeof A)return h.encode(A);if(ArrayBuffer.isView(A))return new Uint8Array(A.buffer,A.byteOffset,A.byteLength);throw new Error("Invalid data type!")},r="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",D=new Uint8Array(256);for(let A=0;A<r.length;A++)D[r.charCodeAt(A)]=A;function F(A,I=!0){const i=A.length,C=i%3,g=[],Q=i-C;for(let I=0;I<Q;I+=3){const i=(A[I]<<16&16711680)+(A[I+1]<<8&65280)+(255&A[I+2]),C=r.charAt(i>>18&63)+r.charAt(i>>12&63)+r.charAt(i>>6&63)+r.charAt(63&i);g.push(C)}if(1===C){const C=A[i-1],Q=r.charAt(C>>2),B=r.charAt(C<<4&63);g.push(`${Q}${B}`),I&&g.push("==")}else if(2===C){const C=(A[i-2]<<8)+A[i-1],Q=r.charAt(C>>10),B=r.charAt(C>>4&63),h=r.charAt(C<<2&63);g.push(`${Q}${B}${h}`),I&&g.push("=")}return g.join("")}function f(A){let I=Math.floor(.75*A.length);const i=A.length;return"="===A[i-1]&&(I-=1,"="===A[i-2]&&(I-=1)),I}function k(A){const I=f(A),i=A.length,C=new Uint8Array(I);let g=0;for(let I=0;I<i;I+=4){const i=D[A.charCodeAt(I)],Q=D[A.charCodeAt(I+1)],B=D[A.charCodeAt(I+2)],h=D[A.charCodeAt(I+3)];C[g]=i<<2|Q>>4,g+=1,C[g]=(15&Q)<<4|B>>2,g+=1,C[g]=(3&B)<<6|63&h,g+=1}return C}const a=16384,s=new g,S=new Map;function U(A,i){return I(this,void 0,void 0,(function*(){let C=null,g=null,Q=!1;if("undefined"==typeof WebAssembly)throw new Error("WebAssembly is not supported in this environment!");const B=()=>new DataView(C.exports.memory.buffer).getUint32(C.exports.STATE_SIZE,!0),h=s.dispatch((()=>I(this,void 0,void 0,(function*(){if(!S.has(A.name)){const I=k(A.data),i=WebAssembly.compile(I);S.set(A.name,i)}const I=yield S.get(A.name);C=yield WebAssembly.instantiate(I,{})})))),t=(A=null)=>{Q=!0,C.exports.Hash_Init(A)},o=A=>{if(!Q)throw new Error("update() called before init()");(A=>{let I=0;for(;I<A.length;){const i=A.subarray(I,I+a);I+=i.length,g.set(i),C.exports.Hash_Update(i.length)}})(n(A))},r=new Uint8Array(2*i),D=(A,I=null)=>{if(!Q)throw new Error("digest() called before init()");return Q=!1,C.exports.Hash_Final(I),"binary"===A?g.slice(0,i):E(r,g,i)},F=A=>"string"==typeof A?A.length<4096:A.byteLength<a;let f=F;switch(A.name){case"argon2":case"scrypt":f=()=>!0;break;case"blake2b":case"blake2s":f=(A,I)=>I<=512&&F(A);break;case"blake3":f=(A,I)=>0===I&&F(A);break;case"xxhash64":case"xxhash3":case"xxhash128":case"crc64":f=()=>!1}return yield(()=>I(this,void 0,void 0,(function*(){C||(yield h);const A=C.exports.Hash_GetBuffer(),I=C.exports.memory.buffer;g=new Uint8Array(I,A,a)})))(),{getMemory:()=>g,writeMemory:(A,I=0)=>{g.set(A,I)},getExports:()=>C.exports,setMemorySize:A=>{C.exports.Hash_SetMemorySize(A);const I=C.exports.Hash_GetBuffer(),i=C.exports.memory.buffer;g=new Uint8Array(i,I,A)},init:t,update:o,digest:D,save:()=>{if(!Q)throw new Error("save() can only be called after init() and before digest()");const I=C.exports.Hash_GetState(),i=B(),g=C.exports.memory.buffer,h=new Uint8Array(g,I,i),e=new Uint8Array(4+i);return w(e,A.hash),e.set(h,4),e},load:I=>{if(!(I instanceof Uint8Array))throw new Error("load() expects an Uint8Array generated by save()");const i=C.exports.Hash_GetState(),g=B(),h=4+g,w=C.exports.memory.buffer;if(I.length!==h)throw new Error(`Bad state length (expected ${h} bytes, got ${I.length})`);if(!function(A,I){if(A.length!==2*I.length)return!1;for(let i=0;i<I.length;i++){const C=i<<1;if(I[i]!==e(A.charCodeAt(C),A.charCodeAt(C+1)))return!1}return!0}(A.hash,I.subarray(0,4)))throw new Error("This state was written by an incompatible hash implementation");const t=I.subarray(4);new Uint8Array(w,i,g).set(t),Q=!0},calculate:(A,I=null,Q=null)=>{if(!f(A,I))return t(I),o(A),D("hex",Q);const B=n(A);return g.set(B),C.exports.Hash_Calculate(B.length,I,Q),E(r,g,i)},hashLength:i}}))}var c={name:"blake2b",data:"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",hash:"c6f286e6"};function G(A){return!Number.isInteger(A)||A<8||A>512||A%8!=0?new Error("Invalid variant! Valid values: 8, 16, ..., 512"):null}function p(A=512,I=null){if(G(A))return Promise.reject(G(A));let i=null,C=A;if(null!==I){if(i=n(I),i.length>64)return Promise.reject(new Error("Max key length is 64 bytes"));g=A,Q=i.length,C=g|Q<<16}var g,Q;const B=A/8;return U(c,B).then((A=>{C>512&&A.writeMemory(i),A.init(C);const I={init:C>512?()=>(A.writeMemory(i),A.init(C),I):()=>(A.init(C),I),update:i=>(A.update(i),I),digest:I=>A.digest(I),save:()=>A.save(),load:i=>(A.load(i),I),blockSize:128,digestSize:B};return I}))}new g;const y=new DataView(new ArrayBuffer(4));function J(A){return y.setInt32(0,A,!0),new Uint8Array(y.buffer)}function l(A,i,C){return I(this,void 0,void 0,(function*(){if(C<=64){const A=yield p(8*C);return A.update(J(C)),A.update(i),A.digest("binary")}const I=Math.ceil(C/32)-2,g=new Uint8Array(C);A.init(),A.update(J(C)),A.update(i);let Q=A.digest("binary");g.set(Q.subarray(0,32),0);for(let i=1;i<I;i++)A.init(),A.update(Q),Q=A.digest("binary"),g.set(Q.subarray(0,32),32*i);const B=C-32*I;let h;return 64===B?(h=A,h.init()):h=yield p(8*B),h.update(Q),Q=h.digest("binary"),g.set(Q.subarray(0,B),32*I),g}))}function u(A){return I(this,void 0,void 0,(function*(){var I;const{parallelism:i,iterations:g,hashLength:Q}=A,B=n(A.password),h=n(A.salt),e=function(A){switch(A){case"d":return 0;case"i":return 1;default:return 2}}(A.hashType),{memorySize:t}=A,o=n(null!==(I=A.secret)&&void 0!==I?I:""),[r,D]=yield Promise.all([U(C,1024),p(512)]);r.setMemorySize(1024*t+1024);const f=new Uint8Array(24),k=new DataView(f.buffer);k.setInt32(0,i,!0),k.setInt32(4,Q,!0),k.setInt32(8,t,!0),k.setInt32(12,g,!0),k.setInt32(16,19,!0),k.setInt32(20,e,!0),r.writeMemory(f,1024*t),D.init(),D.update(f),D.update(J(B.length)),D.update(B),D.update(J(h.length)),D.update(h),D.update(J(o.length)),D.update(o),D.update(J(0));const a=4*Math.floor(t/(4*i)),s=new Uint8Array(72),S=D.digest("binary");s.set(S);for(let A=0;A<i;A++){s.set(J(0),64),s.set(J(A),68);let I=A*a,i=yield l(D,s,1024);r.writeMemory(i,1024*I),I+=1,s.set(J(1),64),i=yield l(D,s,1024),r.writeMemory(i,1024*I)}const c=new Uint8Array(1024);w(c,r.calculate(new Uint8Array([]),t));const G=yield l(D,c,Q);if("hex"===A.outputType){return E(new Uint8Array(2*Q),G,Q)}return"encoded"===A.outputType?function(A,I,i){const C=[`m=${I.memorySize}`,`t=${I.iterations}`,`p=${I.parallelism}`].join(",");return`$argon2${I.hashType}$v=19$${C}$${F(A,!1)}$${F(i,!1)}`}(h,A,G):G}))}const H=A=>{var I;if(!A||"object"!=typeof A)throw new Error("Invalid options parameter. It requires an object.");if(!A.password)throw new Error("Password must be specified");if(A.password=n(A.password),A.password.length<1)throw new Error("Password must be specified");if(!A.salt)throw new Error("Salt must be specified");if(A.salt=n(A.salt),A.salt.length<8)throw new Error("Salt should be at least 8 bytes long");if(A.secret=n(null!==(I=A.secret)&&void 0!==I?I:""),!Number.isInteger(A.iterations)||A.iterations<1)throw new Error("Iterations should be a positive number");if(!Number.isInteger(A.parallelism)||A.parallelism<1)throw new Error("Parallelism should be a positive number");if(!Number.isInteger(A.hashLength)||A.hashLength<4)throw new Error("Hash length should be at least 4 bytes.");if(!Number.isInteger(A.memorySize))throw new Error("Memory size should be specified.");if(A.memorySize<8*A.parallelism)throw new Error("Memory size should be at least 8 * parallelism.");if(void 0===A.outputType&&(A.outputType="hex"),!["hex","binary","encoded"].includes(A.outputType))throw new Error(`Insupported output type ${A.outputType}. Valid values: ['hex', 'binary', 'encoded']`)};A.argon2Verify=function(A){return I(this,void 0,void 0,(function*(){(A=>{if(!A||"object"!=typeof A)throw new Error("Invalid options parameter. It requires an object.");if(void 0===A.hash||"string"!=typeof A.hash)throw new Error("Hash should be specified")})(A);const I=((A,I,i)=>{const C=I.match(/^\$argon2(id|i|d)\$v=([0-9]+)\$((?:[mtp]=[0-9]+,){2}[mtp]=[0-9]+)\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/);if(!C)throw new Error("Invalid hash");const[,g,Q,B,h,e]=C;if("19"!==Q)throw new Error(`Unsupported version: ${Q}`);const w={},t={m:"memorySize",p:"parallelism",t:"iterations"};for(const A of B.split(",")){const[I,i]=A.split("=");w[t[I]]=Number(i)}return Object.assign(Object.assign({},w),{password:A,secret:i,hashType:g,salt:k(h),hashLength:f(e),outputType:"encoded"})})(A.password,A.hash,A.secret);H(I);const i=A.hash.lastIndexOf("$")+1;return(yield u(I)).substring(i)===A.hash.substring(i)}))},A.argon2d=function(A){return I(this,void 0,void 0,(function*(){return H(A),u(Object.assign(Object.assign({},A),{hashType:"d"}))}))},A.argon2i=function(A){return I(this,void 0,void 0,(function*(){return H(A),u(Object.assign(Object.assign({},A),{hashType:"i"}))}))},A.argon2id=function(A){return I(this,void 0,void 0,(function*(){return H(A),u(Object.assign(Object.assign({},A),{hashType:"id"}))}))}}));
+
+</script>
+<script>
+'use strict';
+const APP_VERSION = '0.4.1';
+const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
+const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
+
+// ---------- tiny DOM helpers (user text only ever goes in as text, never markup) ----------
+const $ = s => document.querySelector(s);
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k === 'value') e.value = v;
+    else if (k === 'checked') e.checked = !!v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(String(c))); }
+  return e;
+}
+let toastT;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4500); }
+const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+const fmtDate = t => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const cleanFolder = s => String(s || '').split('/').map(x => x.trim()).filter(Boolean).join('/');
+const slug = s => (s || 'vault').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vault';
+
+function modal(title, build, opts) {
+  const sticky = opts && opts.sticky;   // sticky dialogs can only be closed by their own buttons
+  return new Promise(res => {
+    const root = $('#modal-root');
+    const close = v => { root.replaceChildren(); res(v); };
+    const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('h2', { text: title }), build(close));
+    const back = h('div', { class: 'backdrop', onclick: e => { if (e.target === back && !sticky) close(undefined); } }, box);
+    back.addEventListener('keydown', e => { if (e.key === 'Escape' && !sticky) close(undefined); });
+    root.replaceChildren(back);
+    const f = box.querySelector('input,select,textarea,button'); if (f) f.focus();
+  });
+}
+const confirmBox = (title, msg, ok, danger) => modal(title, close => h('div', { class: 'stack' },
+  h('p', { text: msg }),
+  h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close(false) }, 'Cancel'),
+    h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), onclick: () => close(true) }, ok))));
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast((label || 'Copied') + '. The clipboard clears in 30 seconds.');
+    setTimeout(() => { navigator.clipboard.writeText('').catch(() => {}); }, 30000);
+  } catch (e) { toast('Copying is blocked here. Select the text and copy it by hand.'); }
+}
+async function saveFile(filename, blob) {
+  if (window.claude && typeof window.claude.use === 'function') {       // running as a Claude artifact
+    let d = null; try { d = await window.claude.use('downloads'); } catch (e) {}
+    if (!d) { toast('Saving files is not available in this preview.'); return false; }
+    try { await d.save({ filename, data: blob }); return true; }
+    catch (e) {
+      const c = e && e.code;
+      toast(c === 'declined' ? 'Save cancelled.' : c === 'rejected_extension' ? 'This preview can only save common file types. The hosted app saves any file.' : 'The file could not be saved here.');
+      return false;
+    }
+  }
+  try {
+    const url = URL.createObjectURL(blob), a = h('a', { href: url, download: filename });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return true;
+  } catch (e) { toast('The file could not be saved.'); return false; }
+}
+
+// ---------- storage: IndexedDB, or memory when the browser refuses ----------
+const Store = (() => {
+  let db = null, mem = null;
+  const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const done = tx => new Promise((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('Storage write was aborted')); });
+  async function init() {
+    try {
+      db = await new Promise((res, rej) => {
+        const r = indexedDB.open('vaultnotes', 1);
+        r.onupgradeneeded = () => {
+          const d = r.result; d.createObjectStore('vaults', { keyPath: 'id' });
+          const it = d.createObjectStore('items', { keyPath: 'id' });
+          it.createIndex('vt', ['vaultId', 'type']); it.createIndex('ref', 'ref');
+        };
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error('blocked'));
+      });
+      await rq(db.transaction('vaults').objectStore('vaults').count());
+      return true;
+    } catch (e) { db = null; mem = { vaults: new Map(), items: new Map() }; return false; }
+  }
+  const range = vid => IDBKeyRange.bound([vid, ''], [vid, '￿']);
+  const api = {
+    init,
+    vaults: async () => db ? rq(db.transaction('vaults').objectStore('vaults').getAll()) : [...mem.vaults.values()],
+    putVault: async v => { if (!db) { mem.vaults.set(v.id, v); return; } const tx = db.transaction('vaults', 'readwrite'); tx.objectStore('vaults').put(v); return done(tx); },
+    delVault: async id => {
+      if (!db) { mem.vaults.delete(id); for (const [k, r] of mem.items) if (r.vaultId === id) mem.items.delete(k); return; }
+      const tx = db.transaction(['vaults', 'items'], 'readwrite'); tx.objectStore('vaults').delete(id);
+      const keys = await rq(tx.objectStore('items').index('vt').getAllKeys(range(id)));
+      for (const k of keys) tx.objectStore('items').delete(k);
+      return done(tx);
+    },
+    items: async (vid, type) => db ? rq(db.transaction('items').objectStore('items').index('vt').getAll([vid, type])) : [...mem.items.values()].filter(r => r.vaultId === vid && r.type === type),
+    allItems: async vid => db ? rq(db.transaction('items').objectStore('items').index('vt').getAll(range(vid))) : [...mem.items.values()].filter(r => r.vaultId === vid),
+    byRef: async ref => db ? rq(db.transaction('items').objectStore('items').index('ref').getAll(ref)) : [...mem.items.values()].filter(r => r.ref === ref),
+    get: async id => db ? rq(db.transaction('items').objectStore('items').get(id)) : mem.items.get(id),
+    putMany: async recs => { if (!db) { for (const r of recs) mem.items.set(r.id, r); return; } const tx = db.transaction('items', 'readwrite'); for (const r of recs) tx.objectStore('items').put(r); return done(tx); },
+    delMany: async ids => { if (!db) { for (const i of ids) mem.items.delete(i); return; } const tx = db.transaction('items', 'readwrite'); for (const i of ids) tx.objectStore('items').delete(i); return done(tx); },
+  };
+  api.put = r => api.putMany([r]);
+  return api;
+})();
+
+// ---------- biometric unlock via passkeys (WebAuthn PRF) ----------
+const BIO_LABEL = { 'bio': 'Biometrics', 'bio+pin': 'Biometrics + PIN', 'bio+pass': 'Biometrics + passphrase' };
+const Bio = {
+  // passkeys only exist for web addresses: not for a file saved on the device, and not inside an embedded preview
+  where() { return window.self !== window.top ? 'preview' : (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname)) ? 'web' : 'file'; },
+  async available() {
+    if (Bio.where() !== 'web') return false;
+    try { return !!(window.PublicKeyCredential && navigator.credentials && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; }
+  },
+  explain(e) {
+    const n = e && e.name;
+    if (n === 'NotAllowedError') return new Error('The biometric check was cancelled, timed out, or is blocked on this page.');
+    if (n === 'SecurityError') return new Error('Biometric unlock needs the app to be opened from its own https address.');
+    if (n === 'InvalidStateError' || n === 'NotSupportedError') return new Error('This device could not create a passkey for the vault.');
+    return e instanceof Error ? e : new Error('The biometric check failed.');
+  },
+  async enrol(v) {
+    const prfSalt = VN.rand(32);
+    let cred;
+    try {
+      cred = await navigator.credentials.create({ publicKey: {
+        rp: { name: 'Vault Notes' }, user: { id: VN.rand(16), name: 'Vault: ' + v.name, displayName: 'Vault: ' + v.name },
+        challenge: VN.rand(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+        timeout: 120000, extensions: { prf: { eval: { first: prfSalt } } } } });
+    } catch (e) { throw Bio.explain(e); }
+    const ext = cred.getClientExtensionResults().prf;
+    if (!ext || ext.enabled === false) throw new Error('This device\'s passkeys cannot hold an encryption key, so biometric unlock is not possible here. A newer browser or system version may fix it.');
+    const bio = { credId: new Uint8Array(cred.rawId), prfSalt };
+    const first = ext.results && ext.results.first;
+    return { ...bio, prfOut: first ? new Uint8Array(first) : await Bio.prf(bio) };   // some devices need a second prompt
+  },
+  async prf(bio) {
+    let a;
+    try {
+      a = await navigator.credentials.get({ publicKey: { challenge: VN.rand(32), userVerification: 'required', timeout: 120000,
+        allowCredentials: [{ type: 'public-key', id: bio.credId, transports: ['internal'] }], extensions: { prf: { eval: { first: bio.prfSalt } } } } });
+    } catch (e) { throw Bio.explain(e); }
+    const r = a.getClientExtensionResults().prf;
+    if (!r || !r.results || !r.results.first) throw new Error('Your device confirmed you but did not release the key. Use the passphrase instead.');
+    return new Uint8Array(r.results.first);
+  },
+};
+
+// ---------- state ----------
+const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false, argon: false, sk: null, usePass: false, bioTries: 0 };
+const E = { note: null, savedKey: null, savedJSON: null, isNew: false, timer: null, chain: Promise.resolve(), mode: 'edit' };
+const contentKey = n => JSON.stringify({ ...n, updated: 0 });
+
+function strength(p) {
+  const low = p.toLowerCase();
+  if (p.length < 10) return { bits: 0, label: 'Too short. Use at least 10 characters; four or more random words is better.', ok: false };
+  if (COMMON.some(c => low.includes(c))) return { bits: 10, label: 'Contains a very common password.', ok: false };
+  let pool = 0; if (/[a-z]/.test(p)) pool += 26; if (/[A-Z]/.test(p)) pool += 26; if (/\d/.test(p)) pool += 10; if (/[^A-Za-z0-9]/.test(p)) pool += 32;
+  let bits = Math.min(p.length, new Set(p).size * 2) * Math.log2(pool || 2);
+  const words = p.trim().split(/[\s\-_.]+/).filter(w => w.length >= 3);
+  if (words.length >= 2 && /^[A-Za-z\s\-_.]+$/.test(p)) bits = Math.min(bits, words.length * 12.9);
+  if (bits < 40) return { bits, label: 'Too easy to guess. Add more words or characters.', ok: false };
+  if (bits < 65) return { bits, label: 'Fair. Six random words would make it strong.', ok: true };
+  if (bits < 90) return { bits, label: 'Good.', ok: true };
+  return { bits, label: 'Strong.', ok: true };
+}
+const kdfLabel = k => k.alg === VN.ARGON ? 'Argon2id (' + Math.round(k.m / 1024) + ' MiB, ' + k.t + ' passes)' : 'PBKDF2-HMAC-SHA-512 (' + k.iter.toLocaleString('en') + ' rounds)';
+async function initArgon() {
+  try {
+    if (!window.hashwasm || !window.hashwasm.argon2id) return false;
+    const fn = ({ password, salt, m, t, p }) => window.hashwasm.argon2id({ password, salt, parallelism: p, iterations: t, memorySize: m, hashLength: 32, outputType: 'binary' });
+    const probe = await fn({ password: new Uint8Array([1]), salt: new Uint8Array(16), m: 64, t: 1, p: 1 });   // proves WebAssembly is allowed here
+    if (!probe || probe.length !== 32) return false;
+    VN.setArgon2(fn); return true;
+  } catch (e) { return false; }
+}
+function recoverySheet(v) {
+  return ['VAULT NOTES RECOVERY SHEET', '==========================', '', 'Vault name:  ' + v.name, 'Created:     ' + new Date(v.created).toDateString(), '',
+    'Secret Key:  ' + (S.sk || v.sk), '', v.hint ? 'Hint:        ' + v.hint : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
+    'TO OPEN THIS VAULT ON A NEW DEVICE', '1. Open the Vault Notes app (a single HTML file) in any modern browser.',
+    '2. Choose "Import package" and pick the backup file for this vault.', '3. Enter the Secret Key above and the passphrase.', '',
+    'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
+    'Technical: format v1, AES-256-GCM, key from ' + kdfLabel(v.header.kdf) + ' + HKDF with the Secret Key.'].filter(l => l !== null).join('\n');
+}
+
+// ---------- vault data operations ----------
+async function persistNote(n) {
+  await Store.put({ id: n.id, vaultId: S.vault.id, type: 'note', ref: '', ...(await VN.sealJSON(S.session, n.id, 'note', n)) });
+}
+async function loadVersions(noteId) {
+  const out = [];
+  for (const r of (await Store.byRef(noteId)).filter(r => r.type === 'ver')) {
+    try { const v = await VN.openJSON(S.session, r); out.push({ id: r.id, at: v.at, note: v.note }); } catch (e) {}
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+async function gcBlobs(noteId, vers) {
+  vers = vers || await loadVersions(noteId);
+  const keep = new Set(); const cur = S.notes.get(noteId);
+  for (const a of (cur ? cur.atts : [])) keep.add(a.id);
+  for (const v of vers) for (const a of (v.note.atts || [])) keep.add(a.id);
+  const dead = (await Store.byRef(noteId)).filter(r => r.type === 'blob' && !keep.has(r.id)).map(r => r.id);
+  if (dead.length) await Store.delMany(dead);
+}
+async function snapshot(noteId, obj) {
+  const id = VN.uuid();
+  await Store.put({ id, vaultId: S.vault.id, type: 'ver', ref: noteId, ...(await VN.sealJSON(S.session, id, 'ver', { at: Date.now(), note: obj })) });
+  const vers = await loadVersions(noteId);
+  if (vers.length > MAX_VERSIONS) { await Store.delMany(vers.slice(MAX_VERSIONS).map(v => v.id)); await gcBlobs(noteId, vers.slice(0, MAX_VERSIONS)); }
+}
+async function purgeNote(id) {
+  await Store.delMany([id, ...(await Store.byRef(id)).map(r => r.id)]);
+  S.notes.delete(id); S.lastSnap.delete(id);
+}
+async function loadNotes() {
+  S.notes.clear(); let broken = 0;
+  for (const r of await Store.items(S.vault.id, 'note')) {
+    try { const n = await VN.openJSON(S.session, r); S.notes.set(n.id, n); } catch (e) { broken++; }
+  }
+  const cutoff = Date.now() - TRASH_DAYS * 864e5;
+  for (const n of [...S.notes.values()]) if (n.trashedAt && n.trashedAt < cutoff) await purgeNote(n.id);
+  if (broken) toast(broken + ' item(s) could not be decrypted and were left untouched.');
+}
+async function doSave() {
+  const n = E.note; if (!n || !S.session) return;
+  if (contentKey(n) === E.savedKey) return;
+  if (!E.isNew && Date.now() - (S.lastSnap.get(n.id) || 0) > SNAP_MS) { await snapshot(n.id, JSON.parse(E.savedJSON)); S.lastSnap.set(n.id, Date.now()); }
+  if (E.isNew) S.lastSnap.set(n.id, Date.now());   // a brand-new note starts collecting versions after its first few minutes
+  n.updated = Date.now();
+  const copy = structuredClone(n);
+  await persistNote(copy);
+  E.isNew = false; E.savedKey = contentKey(copy); E.savedJSON = JSON.stringify(copy); S.notes.set(copy.id, copy);
+  setStatus(contentKey(n) === E.savedKey ? 'Saved and encrypted' : 'Editing…'); syncCounts(); renderNav(); renderList();
+}
+function saveCurrent() {
+  clearTimeout(E.timer);
+  E.chain = E.chain.then(doSave).catch(err => { setStatus('Not saved'); toast('Could not save: ' + (err && err.message || 'storage error') + '. Your text is still on screen.'); });
+  return E.chain;
+}
+function touch() { S.lastActive = Date.now(); syncCounts(); setStatus('Editing…'); clearTimeout(E.timer); E.timer = setTimeout(saveCurrent, 1200); }
+function syncCounts() {
+  const n = E.note, a = $('#sum-fields'), b = $('#sum-atts'); if (!n) return;
+  if (a) a.textContent = 'Sensitive fields (' + n.fields.length + ')';
+  if (b) b.textContent = 'Files and photos (' + n.atts.length + ')';
+}
+function setStatus(t) { const s = $('#ed-status'); if (s) s.textContent = t; }
+
+async function enterVault(vault, session, sk) {
+  S.vault = vault; S.session = session; S.sk = sk || vault.sk; S.filter = { kind: 'all' }; S.q = ''; S.pane = 'list'; S.lastActive = Date.now();
+  E.note = null; E.savedKey = null; E.isNew = false;
+  await loadNotes(); S.view = 'app'; render();
+}
+async function lock(opts = {}) {
+  if (S.session) await saveCurrent();
+  $('#modal-root').replaceChildren();
+  VN.closeSession(S.session); S.session = null; S.sk = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
+  const pinOK = S.pin && S.vault && S.pin.vaultId === S.vault.id && S.pin.until > Date.now() && !opts.full;
+  if (!pinOK) { S.pin = null; S.vault = null; }
+  S.view = pinOK ? 'pin' : 'picker'; render();
+  if (opts.reason) toast(opts.reason);
+}
+async function exportVaults(vaults) {
+  const packed = [];
+  for (const v of vaults) packed.push(VN.packVault(v, await Store.allItems(v.id)));
+  const name = (vaults.length === 1 ? 'vault-notes-' + slug(vaults[0].name) : 'vault-notes-all') + '-' + new Date().toISOString().slice(0, 10) + '.json';
+  const ok = await saveFile(name, new Blob([VN.makePackage(packed)], { type: 'application/json' }));
+  if (ok) { for (const v of vaults) { v.settings = { ...v.settings, lastExport: Date.now() }; await Store.putVault(v); } toast('Package saved. It holds encrypted data only; the Secret Key is not inside.'); }
+  return ok;
+}
+async function importPackage(file) {
+  let list;
+  try { list = VN.readPackage(await file.text()); } catch (e) { toast(e.message); return; }
+  let added = 0;
+  for (const { vault, items } of list) {
+    const existing = S.vaults.find(v => v.id === vault.id);
+    if (!existing) { await Store.putVault({ ...vault, sk: null, settings: { autoLock: 5 } }); await Store.putMany(items); added++; continue; }
+    const choice = await modal('"' + existing.name + '" is already on this device', close => h('div', { class: 'stack' },
+      h('p', { text: 'Merge adds the package\'s notes and overwrites any that exist in both. Replace discards what is on this device for this vault.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close('skip') }, 'Skip'),
+        h('button', { class: 'btn danger', onclick: () => close('replace') }, 'Replace'), h('button', { class: 'btn primary', onclick: () => close('merge') }, 'Merge'))));
+    if (choice === 'merge') { await Store.putMany(items); added++; }
+    else if (choice === 'replace') { await Store.delVault(vault.id); await Store.putVault({ ...vault, sk: existing.sk, settings: existing.settings, ...(existing.bio ? { bio: existing.bio } : {}) }); await Store.putMany(items); added++; }
+  }
+  S.vaults = await Store.vaults(); render();
+  toast(added ? added + ' vault(s) imported. Open one with its Secret Key and passphrase.' : 'Nothing was imported.');
+}
+
+// ---------- screens ----------
+function render() {
+  const app = $('#app');
+  const views = { picker: viewPicker, create: viewCreate, recovery: viewRecovery, unlock: viewUnlock, pin: viewPin, app: viewApp };
+  app.replaceChildren(views[S.view]());
+  if (S.view === 'app') { renderNav(); renderList(); renderEditor(); }
+}
+function busy(btn, label, fn) {
+  return async e => {
+    if (e) e.preventDefault();
+    const old = btn.textContent; btn.disabled = true; btn.textContent = label;
+    try { await fn(); } catch (err) { toast(err && err.message || 'Something went wrong.'); }
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = old; }
+  };
+}
+function viewPicker() {
+  const fileIn = h('input', { type: 'file', id: 'import-file', accept: '.json,application/json', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importPackage(f); } });
+  const cards = S.vaults.sort((a, b) => a.created - b.created).map(v => {
+    const le = v.settings && v.settings.lastExport;
+    const days = le ? Math.floor((Date.now() - le) / 864e5) : null;
+    return h('div', { class: 'card vault' },
+      h('div', { class: 'stack', style: 'gap:.25rem' },
+        h('div', { class: 'name', text: v.name }),
+        h('div', { class: 'small muted' }, v.bio && v.bio.mode === 'bio+pass' ? 'Secret Key locked behind biometrics' : v.sk ? 'Secret Key saved on this device' : 'Needs its Secret Key on first open',
+          v.bio ? ' · ' + BIO_LABEL[v.bio.mode] : ''),
+        h('div', { class: 'small ' + (days === null || days > 14 ? 'warn' : 'muted') }, days === null ? 'No backup package saved yet' : days === 0 ? 'Backed up today' : 'Last backup ' + days + ' day' + (days === 1 ? '' : 's') + ' ago')),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', onclick: () => exportVaults([v]) }, 'Export'),
+        h('button', { class: 'btn primary', 'data-open': v.id, onclick: () => { S.vault = v; S.view = (S.pin && S.pin.vaultId === v.id && S.pin.until > Date.now()) ? 'pin' : 'unlock'; render(); } }, 'Open')));
+  });
+  return h('main', { class: 'screen' },
+    h('div', { class: 'brand' }, h('h1', { text: 'Vault Notes' }), h('span', { class: 'small muted mono', text: 'v' + APP_VERSION })),
+    h('p', { class: 'muted', text: 'Notes and files are encrypted on this device before they are stored. Nothing is sent anywhere.' }),
+    !S.durable && h('div', { class: 'notice', text: 'This browser is not letting the app store data, so anything you create here disappears when the page closes. Export a package before you leave.' }),
+    cards.length ? cards : h('div', { class: 'card' }, h('h2', { text: 'No vaults on this device yet' }),
+      h('p', { class: 'muted', text: 'A vault is a locked container with its own passphrase and Secret Key. Most people start with one for everyday notes.' })),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn primary', id: 'new-vault', onclick: () => { S.view = 'create'; render(); } }, 'Create a vault'),
+      h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Import package'),
+      S.vaults.length > 1 && h('button', { class: 'btn', onclick: () => exportVaults(S.vaults) }, 'Export all vaults')),
+    fileIn,
+    h('p', { class: 'small muted', text: 'A browser can clear stored data. Save a backup package regularly and keep each vault\'s recovery sheet somewhere safe.' }),
+    h('p', { class: 'small muted', id: 'kdf-note', text: S.argon ? 'New vaults are protected with Argon2id.' : 'Argon2id cannot run on this page, so new vaults use PBKDF2 and Argon2id vaults cannot be opened here.' }));
+}
+function viewCreate() {
+  const name = h('input', { id: 'cv-name', maxlength: 60, placeholder: 'Personal', autocomplete: 'off' });
+  const p1 = h('input', { id: 'cv-pass', type: 'password', autocomplete: 'new-password' });
+  const p2 = h('input', { id: 'cv-pass2', type: 'password', autocomplete: 'new-password' });
+  const hintIn = h('input', { id: 'cv-hint', maxlength: 120, autocomplete: 'off', placeholder: 'Optional' });
+  const bar = h('i'), hint = h('div', { class: 'small muted', text: 'Six or more random words works well.' });
+  const btn = h('button', { class: 'btn primary', type: 'submit', id: 'cv-go' }, 'Create vault');
+  p1.addEventListener('input', () => { const s = strength(p1.value); bar.style.width = Math.min(100, s.bits) + '%'; bar.style.background = !s.ok ? 'var(--bad)' : s.bits < 65 ? 'var(--warn)' : 'var(--good)'; hint.textContent = s.label; });
+  const form = h('form', { class: 'card' },
+    h('label', {}, 'Vault name (visible before unlocking)', name),
+    h('label', {}, 'Passphrase (spaces are allowed and count)', p1), h('div', { class: 'meter' }, bar), hint,
+    h('label', {}, 'Passphrase again', p2),
+    h('label', {}, 'Hint (optional)', hintIn),
+    h('p', { class: 'small muted', text: 'The hint is shown on the unlock screen and is not encrypted. Anyone using this device can read it, so make it a reminder only you understand.' }),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.view = 'picker'; render(); } }, 'Cancel'), btn));
+  form.addEventListener('submit', busy(btn, 'Creating…', async () => {
+    const nm = name.value.trim() || 'Personal';
+    if (!strength(p1.value).ok) throw new Error('Choose a stronger passphrase first.');
+    if (p1.value !== p2.value) throw new Error('The two passphrases do not match.');
+    const ht = hintIn.value.trim();
+    if (ht && ht.toLowerCase().includes(p1.value.toLowerCase())) throw new Error('The hint must not contain the passphrase itself.');
+    const { vault, session } = await VN.createVault(nm, p1.value);
+    vault.hint = ht;
+    await Store.putVault(vault); S.vaults = await Store.vaults();
+    try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
+    S.vault = vault; S.session = session; S.view = 'recovery'; render();
+  }));
+  return h('main', { class: 'screen' }, h('h1', { text: 'Create a vault' }),
+    h('p', { class: 'muted', text: 'You will need this passphrase every time. It cannot be reset, so pick one you can remember or write down.' }), form);
+}
+function viewRecovery() {
+  const v = S.vault;
+  const go = h('button', { class: 'btn primary', id: 'rc-go', disabled: true, onclick: () => enterVault(v, S.session) }, 'Open my vault');
+  const chk = h('input', { type: 'checkbox', id: 'rc-chk', onchange: e => { go.disabled = !e.target.checked; } });
+  return h('main', { class: 'screen' }, h('h1', { text: 'Save your Secret Key' }),
+    h('p', { class: 'muted', text: 'This key was just generated on this device. Together with your passphrase it unlocks "' + v.name + '". You will need it to open the vault on any other device or to restore a backup.' }),
+    h('div', { class: 'card' }, h('div', { class: 'sk', id: 'rc-sk', text: v.sk }),
+      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
+        h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'))),
+    h('div', { class: 'notice', text: 'If you lose this key and this device, the vault cannot be recovered by anyone. Print the sheet or store it in a second safe place.' }),
+    h('label', { class: 'check', for: 'rc-chk' }, chk, 'I have saved my Secret Key somewhere other than this device.'),
+    h('div', { class: 'row end' }, go));
+}
+function bioReady(v) {
+  return !!v.bio && v.bio.mode !== 'bio+pass' && !S.usePass && Date.now() - (v.bio.lastPass || 0) < BIO_PASS_DAYS * 864e5;
+}
+function viewUnlock() {
+  const v = S.vault, strict = !!v.bio && v.bio.mode === 'bio+pass';
+  const back = h('button', { class: 'btn', type: 'button', onclick: () => { S.vault = null; S.askSK = false; S.usePass = false; S.view = 'picker'; render(); } }, 'Back');
+  if (bioReady(v)) {
+    const pin = v.bio.mode === 'bio+pin' && h('input', { id: 'ul-pin', type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 12 });
+    const btn = h('button', { class: 'btn primary', type: 'submit', id: 'ul-bio' }, 'Unlock with biometrics');
+    const form = h('form', { class: 'card' }, pin && h('label', {}, 'PIN', pin),
+      h('p', { class: 'small muted', text: 'Your device will ask for your face, fingerprint or screen lock.' }),
+      h('div', { class: 'row end' }, back, btn),
+      h('p', { class: 'small muted' }, h('button', { class: 'link', type: 'button', id: 'ul-usepass', onclick: () => { S.usePass = true; render(); } }, 'Use the passphrase instead')));
+    form.addEventListener('submit', busy(btn, 'Waiting for your device…', async () => {
+      if (pin && !/^\d{6,12}$/.test(pin.value)) throw new Error('Enter your 6 to 12 digit PIN.');
+      const prf = await Bio.prf(v.bio);
+      let session;
+      try { session = await VN.bioUnwrapMK(v.id, v.bio, prf, pin ? pin.value : null); }
+      catch (e) {
+        if (pin) { pin.value = ''; if (++S.bioTries >= 5) { S.usePass = true; S.bioTries = 0; render(); throw new Error('Too many wrong PINs. Enter the passphrase.'); } }
+        throw e;
+      }
+      S.bioTries = 0; await enterVault(v, session, v.sk);
+    }));
+    setTimeout(() => (pin || btn).focus(), 0);
+    return h('main', { class: 'screen' }, h('h1', { text: 'Unlock "' + v.name + '"' }), form);
+  }
+  const due = !!v.bio && !strict && !S.usePass;     // biometrics are set up, but the passphrase is due
+  const pass = h('input', { id: 'ul-pass', type: 'password', autocomplete: 'current-password' });
+  const sk = ((!v.sk && !strict) || S.askSK) && h('input', { id: 'ul-sk', class: 'mono', placeholder: 'V1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
+  const btn = h('button', { class: 'btn primary', type: 'submit', id: 'ul-go' }, 'Unlock');
+  const form = h('form', { class: 'card' },
+    due && h('p', { class: 'small', id: 'ul-due', text: 'The passphrase is asked for every ' + BIO_PASS_DAYS + ' days. Biometric unlock resumes after this.' }),
+    sk && h('label', {}, strict ? 'Secret Key (from your recovery sheet)' : 'Secret Key (needed once on this device)', sk),
+    h('label', {}, 'Passphrase', pass),
+    v.hint && h('p', { class: 'small', id: 'ul-hint' }, h('span', { class: 'muted', text: 'Hint: ' }), v.hint),
+    strict && !sk && h('p', { class: 'small muted', text: 'After the passphrase, your device will ask for your face, fingerprint or screen lock.' }),
+    h('div', { class: 'row end' }, back, btn),
+    !sk && h('p', { class: 'small muted' }, strict ? 'Biometrics not working? ' : 'Restored a backup made with a different Secret Key? ',
+      h('button', { class: 'link', type: 'button', id: 'ul-othersk', onclick: () => { S.askSK = true; render(); } }, strict ? 'Enter the Secret Key instead' : 'Enter that key')));
+  form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
+    let skStr = sk ? sk.value : v.sk;
+    if (!sk && strict) skStr = await VN.bioUnwrapSK(v.id, v.bio.skBox, await Bio.prf(v.bio));
+    const session = await VN.openVault(v, pass.value, skStr);
+    skStr = VN.skEncode(VN.skDecode(skStr));
+    if (sk && !strict) v.sk = skStr;
+    if (v.bio) v.bio.lastPass = Date.now();
+    if ((sk && !strict) || v.bio) await Store.putVault(v);
+    await enterVault(v, session, skStr);
+  }));
+  setTimeout(() => (sk || pass).focus(), 0);
+  return h('main', { class: 'screen' }, h('h1', { text: 'Unlock "' + v.name + '"' }), form);
+}
+function viewPin() {
+  const v = S.vault;
+  const pin = h('input', { id: 'pin-in', type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 12 });
+  const btn = h('button', { class: 'btn primary', type: 'submit', id: 'pin-go' }, 'Unlock');
+  const form = h('form', { class: 'card' }, h('label', {}, 'PIN', pin),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.pin = null; S.view = 'unlock'; render(); } }, 'Use passphrase instead'), btn));
+  form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
+    let session;
+    try { session = await VN.pinUnwrap(S.pin.wrap, pin.value); }
+    catch (e) {
+      S.pin.tries++;
+      if (S.pin.tries >= 3) { S.pin = null; S.view = 'unlock'; render(); throw new Error('Too many wrong PINs. Enter the passphrase.'); }
+      pin.value = ''; throw new Error('Wrong PIN. ' + (3 - S.pin.tries) + ' attempt(s) left.');
+    }
+    S.pin.tries = 0; await enterVault(v, session, S.pin.sk);
+  }));
+  setTimeout(() => pin.focus(), 0);
+  return h('main', { class: 'screen' }, h('h1', { text: '"' + v.name + '" is quick-locked' }),
+    h('p', { class: 'muted', text: 'Enter the PIN you set for this session. Closing the page ends the session and the passphrase is needed again.' }), form);
+}
+function viewApp() {
+  return h('div', { class: 'app', id: 'shell', 'data-pane': S.pane },
+    h('header', { class: 'top' },
+      h('span', { class: 'vname', text: S.vault.name }),
+      h('input', { type: 'search', id: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', value: S.q, oninput: e => { S.q = e.target.value; renderList(); } }),
+      h('button', { class: 'btn primary', id: 'new-note', onclick: newNote }, 'New note'),
+      h('button', { class: 'btn', id: 'settings', onclick: openSettings }, 'Settings'),
+      h('button', { class: 'btn', id: 'lock', onclick: () => lock() }, 'Lock')),
+    h('div', { class: 'panes' }, h('nav', { class: 'nav', id: 'nav', 'aria-label': 'Folders and tags' }), h('div', { class: 'list', id: 'list' }), h('section', { class: 'editor', id: 'editor' })));
+}
+const live = () => [...S.notes.values()].filter(n => !n.trashedAt);
+function visibleNotes() {
+  const f = S.filter, q = S.q.trim().toLowerCase();
+  let ns = f.kind === 'trash' ? [...S.notes.values()].filter(n => n.trashedAt) : live();
+  if (f.kind === 'folder') ns = ns.filter(n => n.folder === f.value || n.folder.startsWith(f.value + '/'));
+  if (f.kind === 'tag') ns = ns.filter(n => n.tags.includes(f.value));
+  if (q) ns = ns.filter(n => [n.title, n.body, n.folder, n.tags.join(' '), n.fields.map(x => x.label).join(' '), n.atts.map(a => a.name).join(' ')].join('\n').toLowerCase().includes(q));
+  return ns.sort((a, b) => b.updated - a.updated);
+}
+function renderNav() {
+  const nav = $('#nav'); if (!nav) return;
+  const ns = live(), folders = new Map(), tags = new Map();
+  for (const n of ns) {
+    if (n.folder) { const parts = n.folder.split('/'); for (let i = 1; i <= parts.length; i++) { const p = parts.slice(0, i).join('/'); folders.set(p, (folders.get(p) || 0) + 1); } }
+    for (const t of n.tags) tags.set(t, (tags.get(t) || 0) + 1);
+  }
+  const btn = (label, count, f, indent) => h('button', { 'aria-current': String(S.filter.kind === f.kind && S.filter.value === f.value), style: indent ? 'padding-left:' + (0.5 + indent * 0.8) + 'rem' : null,
+    onclick: () => { S.filter = f; renderNav(); renderList(); } }, h('span', { text: label }), h('span', { class: 'count', text: count }));
+  const trash = [...S.notes.values()].filter(n => n.trashedAt).length;
+  nav.replaceChildren(...[
+    btn('All notes', ns.length, { kind: 'all' }),
+    folders.size ? h('h3', { text: 'Folders' }) : null,
+    [...folders.keys()].sort().map(p => btn(matchMedia('(max-width:860px)').matches ? p : p.split('/').pop(), folders.get(p), { kind: 'folder', value: p }, p.split('/').length - 1)),
+    tags.size ? h('h3', { text: 'Tags' }) : null,
+    [...tags.keys()].sort().map(t => btn('#' + t, tags.get(t), { kind: 'tag', value: t })),
+    h('h3', { text: 'Bin' }), btn('Trash', trash, { kind: 'trash' })].flat().filter(Boolean));
+}
+function renderList() {
+  const list = $('#list'); if (!list) return;
+  const ns = visibleNotes();
+  if (!ns.length) {
+    list.replaceChildren(h('div', { class: 'empty' }, S.q ? 'No notes match that search.' : S.filter.kind === 'trash' ? 'Trash is empty. Deleted notes stay here for ' + TRASH_DAYS + ' days.' : S.notes.size ? 'No notes here yet.' : 'This vault is empty. Choose "New note" to write your first one.'));
+    return;
+  }
+  list.replaceChildren(...ns.map(n => h('button', { class: 'item', 'data-id': n.id, 'aria-current': String(!!E.note && E.note.id === n.id), onclick: () => openNote(n.id) },
+    h('span', { class: 't', text: n.title || 'Untitled' }),
+    h('span', { class: 's', text: n.body.split('\n').find(l => l.trim()) || (n.fields.length ? n.fields.length + ' sensitive field(s)' : 'No text') }),
+    h('span', { class: 'm' }, h('span', { text: [n.folder, n.tags.map(t => '#' + t).join(' '), n.atts.length ? n.atts.length + ' file' + (n.atts.length > 1 ? 's' : '') : ''].filter(Boolean).join(' · ') }), h('span', { text: fmtDate(n.updated) })))));
+}
+async function openNote(id) {
+  await saveCurrent();
+  const n = structuredClone(S.notes.get(id)); if (!n) return;
+  E.note = n; E.savedKey = contentKey(n); E.savedJSON = JSON.stringify(n); E.isNew = false; E.mode = 'edit';
+  S.pane = 'editor'; $('#shell').dataset.pane = 'editor'; renderEditor(); renderList();
+}
+async function newNote() {
+  await saveCurrent();
+  const now = Date.now();
+  const n = { id: VN.uuid(), title: '', body: '', folder: S.filter.kind === 'folder' ? S.filter.value : '', tags: S.filter.kind === 'tag' ? [S.filter.value] : [], fields: [], atts: [], created: now, updated: now, trashedAt: null };
+  if (S.filter.kind === 'trash') { S.filter = { kind: 'all' }; renderNav(); }
+  E.note = n; E.savedKey = contentKey(n); E.savedJSON = null; E.isNew = true; E.mode = 'edit';
+  S.pane = 'editor'; $('#shell').dataset.pane = 'editor'; renderEditor(); renderList();
+  const t = $('#ed-title'); if (t) t.focus();
+}
+async function closeEditor() { await saveCurrent(); E.note = null; S.pane = 'list'; $('#shell').dataset.pane = 'list'; renderEditor(); renderNav(); renderList(); }
+
+function renderRead(n) {
+  const out = h('div', { class: 'read', id: 'ed-read' });
+  const lines = n.body.split('\n');
+  lines.forEach((line, i) => {
+    let m;
+    if ((m = line.match(/^\s*[-*] \[( |x|X)\] (.*)$/))) {
+      const on = m[1] !== ' ';
+      out.append(h('label', { class: 'todo' + (on ? ' done' : ''), for: 'todo-' + i }, h('input', { type: 'checkbox', id: 'todo-' + i, checked: on, onchange: () => {
+        lines[i] = line.replace(/\[( |x|X)\]/, on ? '[ ]' : '[x]'); n.body = lines.join('\n'); touch(); $('#ed-read').replaceWith(renderRead(n));
+      } }), h('span', { text: m[2] })));
+    } else if ((m = line.match(/^(#{1,3}) (.*)$/))) out.append(h(m[1].length === 1 ? 'h2' : 'h3', { text: m[2] }));
+    else if ((m = line.match(/^\s*[-*] (.*)$/))) out.append(h('div', { class: 'li', text: '• ' + m[1] }));
+    else if (line.trim()) out.append(h('p', { text: line }));
+    else out.append(h('div', { style: 'height:.4rem' }));
+  });
+  if (!n.body.trim()) out.append(h('p', { class: 'muted', text: 'No text yet. Switch to Edit to write. Lines starting with "- [ ]" become tick boxes.' }));
+  return out;
+}
+function renderFields(n) {
+  const box = h('div', { class: 'stack', id: 'ed-fields' });
+  n.fields.forEach((f, i) => {
+    const val = h('input', { id: 'fv-' + i, type: 'password', class: 'mono', value: f.value, placeholder: 'Value', autocomplete: 'off', 'aria-label': 'Value', oninput: e => { f.value = e.target.value; touch(); } });
+    box.append(h('div', { class: 'frow' },
+      h('input', { id: 'fl-' + i, value: f.label, placeholder: 'Label, e.g. Bank PIN', 'aria-label': 'Label', autocomplete: 'off', oninput: e => { f.label = e.target.value; touch(); } }), val,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', onclick: e => { const show = val.type === 'password'; val.type = show ? 'text' : 'password'; e.target.textContent = show ? 'Hide' : 'Show'; } }, 'Show'),
+        h('button', { class: 'btn small', onclick: () => copyText(f.value) }, 'Copy'),
+        h('button', { class: 'btn small danger', onclick: () => { n.fields.splice(i, 1); touch(); $('#ed-fields').replaceWith(renderFields(n)); } }, 'Remove'))));
+  });
+  box.append(h('div', {}, h('button', { class: 'btn small', id: 'add-field', onclick: () => { n.fields.push({ label: '', value: '' }); touch(); $('#ed-fields').replaceWith(renderFields(n)); const l = $('#fl-' + (n.fields.length - 1)); if (l) l.focus(); } }, 'Add a field')));
+  return box;
+}
+async function openAttachment(a) {
+  try {
+    const rec = await Store.get(a.id); if (!rec) throw new Error('The file is missing from storage.');
+    const blob = new Blob([await VN.openItem(S.session, rec)], { type: a.mime });
+    const isImg = /^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime);
+    const url = isImg ? URL.createObjectURL(blob) : null;
+    await modal(a.name, close => h('div', { class: 'stack' },
+      isImg ? h('img', { src: url, alt: a.name }) : h('p', { class: 'muted', text: fmtSize(a.size) + ' · ' + a.mime + '. Save it to open it in another app. The saved copy is not encrypted.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close'), h('button', { class: 'btn primary', onclick: () => saveFile(a.name, blob) }, 'Save a copy'))));
+    if (url) URL.revokeObjectURL(url);
+  } catch (e) { toast(e.message || 'Could not open the file.'); }
+}
+function renderAtts(n) {
+  const box = h('div', { class: 'stack', id: 'ed-atts', style: 'gap:.3rem' });
+  for (const a of n.atts) box.append(h('div', { class: 'arow' },
+    h('div', {}, h('div', { class: 'n', text: a.name }), h('div', { class: 'small muted', text: fmtSize(a.size) })),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => openAttachment(a) }, 'Open'),
+      h('button', { class: 'btn small danger', onclick: async () => { n.atts = n.atts.filter(x => x.id !== a.id); await saveCurrent(); await gcBlobs(n.id); $('#ed-atts').replaceWith(renderAtts(n)); } }, 'Remove'))));
+  const input = h('input', { type: 'file', id: 'att-file', multiple: true, hidden: true, onchange: async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    for (const f of files) {
+      if (f.size > MAX_FILE) { toast(f.name + ' is over ' + fmtSize(MAX_FILE) + ' and was skipped.'); continue; }
+      try {
+        setStatus('Encrypting ' + f.name + '…');
+        const id = VN.uuid(), bytes = new Uint8Array(await f.arrayBuffer());
+        await Store.put({ id, vaultId: S.vault.id, type: 'blob', ref: n.id, ...(await VN.sealItem(S.session, id, 'blob', bytes)) });
+        n.atts.push({ id, name: f.name, mime: f.type || 'application/octet-stream', size: f.size });
+      } catch (err) { toast('Could not store ' + f.name + '. The device may be out of space.'); }
+    }
+    await saveCurrent(); if ($('#ed-atts')) $('#ed-atts').replaceWith(renderAtts(n));
+  } });
+  box.append(h('div', { style: 'margin-top:.4rem' }, h('button', { class: 'btn small', onclick: () => input.click() }, 'Add files or photos'), input));
+  return box;
+}
+function renderEditor() {
+  const ed = $('#editor'); if (!ed) return;
+  const n = E.note;
+  if (!n) { ed.replaceChildren(h('div', { class: 'empty' }, 'Select a note, or choose "New note".')); return; }
+  const back = h('button', { class: 'btn small backonly', id: 'ed-back', onclick: closeEditor }, '← Notes');
+  const bar = h('div', { class: 'ebar' }, back, h('span', { class: 'status', id: 'ed-status', text: E.isNew ? 'New note' : 'Saved and encrypted' }));
+  if (n.trashedAt) bar.append(
+    h('button', { class: 'btn small', id: 'ed-restore', onclick: async () => { n.trashedAt = null; await saveCurrent(); S.filter = { kind: 'all' }; renderNav(); renderList(); renderEditor(); toast('Note restored.'); } }, 'Restore'),
+    h('button', { class: 'btn small danger', id: 'ed-purge', onclick: async () => {
+      if (!await confirmBox('Delete permanently?', 'This removes the note, its files and all of its history from this device. It cannot be undone.', 'Delete permanently', true)) return;
+      E.note = null; await purgeNote(n.id); S.pane = 'list'; $('#shell').dataset.pane = 'list'; renderNav(); renderList(); renderEditor();
+    } }, 'Delete permanently'));
+  else bar.append(
+    h('button', { class: 'btn small', id: 'ed-mode', onclick: async () => { E.mode = E.mode === 'edit' ? 'read' : 'edit'; renderEditor(); } }, E.mode === 'edit' ? 'Read' : 'Edit'),
+    h('button', { class: 'btn small', id: 'ed-history', onclick: () => openHistory(n) }, 'History'),
+    h('button', { class: 'btn small', id: 'ed-trash', onclick: async () => {
+      if (E.isNew && contentKey(n) === E.savedKey) { E.note = null; }
+      else { n.trashedAt = Date.now(); await saveCurrent(); E.note = null; toast('Moved to Trash. It stays there for ' + TRASH_DAYS + ' days.'); }
+      S.pane = 'list'; $('#shell').dataset.pane = 'list'; renderNav(); renderList(); renderEditor();
+    } }, 'Move to Trash'));
+  const folders = [...new Set(live().map(x => x.folder).filter(Boolean))].sort();
+  const body = E.mode === 'read' && !n.trashedAt ? renderRead(n)
+    : h('textarea', { id: 'ed-body', placeholder: 'Write here. "- [ ] item" makes a tick box, "# Title" a heading.', 'aria-label': 'Note text', value: n.body, oninput: e => { n.body = e.target.value; touch(); } });
+  ed.replaceChildren(bar, h('div', { class: 'ebody' },
+    h('input', { id: 'ed-title', placeholder: 'Title', 'aria-label': 'Title', value: n.title, autocomplete: 'off', oninput: e => { n.title = e.target.value; touch(); } }),
+    h('div', { class: 'meta' },
+      h('label', {}, 'Folder (use / for subfolders)', h('input', { id: 'ed-folder', list: 'folder-list', value: n.folder, placeholder: 'e.g. Home/Bills', autocomplete: 'off', oninput: e => { n.folder = cleanFolder(e.target.value); touch(); } })),
+      h('label', {}, 'Tags (comma separated)', h('input', { id: 'ed-tags', value: n.tags.join(', '), placeholder: 'e.g. tax, 2026', autocomplete: 'off', oninput: e => { n.tags = [...new Set(e.target.value.split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean))]; touch(); } }))),
+    h('datalist', { id: 'folder-list' }, folders.map(f => h('option', { value: f }))),
+    body,
+    h('details', { open: n.fields.length > 0 }, h('summary', { id: 'sum-fields', text: 'Sensitive fields (' + n.fields.length + ')' }), renderFields(n)),
+    h('details', { open: n.atts.length > 0 }, h('summary', { id: 'sum-atts', text: 'Files and photos (' + n.atts.length + ')' }), renderAtts(n)),
+    h('p', { class: 'small muted', text: 'Created ' + fmtDate(n.created) + (E.isNew ? '' : ' · last changed ' + fmtDate(n.updated)) })));
+}
+async function openHistory(n) {
+  await saveCurrent();
+  const vers = await loadVersions(n.id);
+  const picked = await modal('History of "' + (n.title || 'Untitled') + '"', close => {
+    if (!vers.length) return h('div', { class: 'stack' }, h('p', { class: 'muted', text: 'No earlier versions yet. The app keeps the previous version each time you come back and change a note, up to ' + MAX_VERSIONS + ' versions.' }), h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close')));
+    let sel = vers[0];
+    const pre = h('pre'), list = h('div', { class: 'vlist' });
+    const restore = h('button', { class: 'btn primary', id: 'hist-restore', onclick: () => close(sel) }, 'Restore this version');
+    const show = () => {
+      pre.textContent = (sel.note.title || 'Untitled') + '\n\n' + (sel.note.body || '(no text)') + (sel.note.fields.length ? '\n\n' + sel.note.fields.length + ' sensitive field(s)' : '') + (sel.note.atts.length ? '\n' + sel.note.atts.length + ' file(s): ' + sel.note.atts.map(a => a.name).join(', ') : '');
+      list.replaceChildren(...vers.map(v => h('button', { class: 'btn small', 'aria-current': String(v === sel), onclick: () => { sel = v; show(); } }, 'Saved state replaced on ' + fmtDate(v.at))));
+    };
+    show();
+    return h('div', { class: 'stack' }, list, pre, h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close'), restore));
+  });
+  if (!picked) return;
+  await snapshot(n.id, JSON.parse(E.savedJSON)); S.lastSnap.set(n.id, Date.now());
+  const restored = { ...structuredClone(picked.note), id: n.id, created: n.created, trashedAt: null };
+  E.note = restored; await saveCurrent(); renderEditor(); toast('Version restored. The one you replaced is in History.');
+}
+
+// ---------- settings ----------
+function warnBox(title, points, okLabel) {
+  return modal(title, close => h('div', { class: 'stack' },
+    h('div', { class: 'notice' }, h('ul', { style: 'margin:0;padding-left:1.1rem;display:grid;gap:.35rem' }, points.map(t => h('li', { text: t })))),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', id: 'warn-cancel', onclick: () => close(false) }, 'Cancel'),
+      h('button', { class: 'btn danger', id: 'warn-ok', onclick: () => close(true) }, okLabel))));
+}
+async function askPassphrase(title, note) {
+  return modal(title, close => {
+    const p = h('input', { id: 'ask-pass', type: 'password', autocomplete: 'current-password' });
+    const f = h('form', { class: 'stack' }, note && h('p', { class: 'muted', text: note }), h('label', {}, 'Passphrase', p),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Continue')));
+    f.addEventListener('submit', e => { e.preventDefault(); close(p.value); });
+    return f;
+  });
+}
+async function verifyPassphrase(title, note) {
+  const p = await askPassphrase(title, note); if (p == null) return null;
+  try { VN.closeSession(await VN.openVault(S.vault, p, S.sk)); return p; } catch (e) { toast('That passphrase is not right.'); return null; }
+}
+async function openSettings() {
+  await saveCurrent();
+  const v = S.vault;
+  let est = ''; try { const e = await navigator.storage.estimate(); est = 'This site is using ' + fmtSize(e.usage || 0) + ' of about ' + fmtSize(e.quota || 0) + ' allowed by the browser.'; } catch (e) {}
+  const act = await modal('Settings for "' + v.name + '"', close => {
+    const sel = h('select', { id: 'set-autolock', onchange: async e => { v.settings = { ...v.settings, autoLock: +e.target.value }; await Store.putVault(v); toast('Auto-lock updated.'); } },
+      [1, 5, 15, 60].map(m => h('option', { value: m, selected: (v.settings.autoLock || 5) === m }, m === 60 ? '1 hour' : m + ' minute' + (m > 1 ? 's' : ''))));
+    const b = (id, label, cls) => h('button', { class: 'btn ' + (cls || ''), id: 'set-' + id, onclick: () => close(id) }, label);
+    return h('div', { class: 'stack' },
+      h('label', {}, 'Lock automatically after no activity for', sel),
+      h('h3', { text: 'Unlocking' }),
+      h('div', { class: 'row' }, b('pin', S.pin ? 'Change quick-lock PIN' : 'Set a quick-lock PIN'), S.pin && b('pinoff', 'Remove PIN'), b('pass', 'Change passphrase'), b('hint', v.hint ? 'Edit hint' : 'Add a hint')),
+      h('div', { class: 'row' }, b('bio', v.bio ? 'Biometric unlock: ' + BIO_LABEL[v.bio.mode] : 'Set up biometric unlock')),
+      h('p', { class: 'small muted', text: 'A PIN only re-opens the vault during this session after a quick lock. Three wrong attempts, 12 hours, or closing the page all bring back the passphrase.' }),
+      v.header.kdf.alg !== VN.ARGON && h('div', { class: 'stack', style: 'gap:.4rem' },
+        h('p', { class: 'small ' + (S.argon ? 'warn' : 'muted'), text: S.argon ? 'This vault uses the older passphrase protection (PBKDF2). Argon2id makes passphrase guessing much more expensive.' : 'This page cannot run Argon2id, so the vault stays on PBKDF2 here.' }),
+        S.argon && h('div', { class: 'row' }, b('kdf', 'Upgrade to Argon2id'))),
+      h('h3', { text: 'Recovery and backup' }),
+      h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('export', 'Export backup package')),
+      h('h3', { text: 'Vault' }),
+      h('div', { class: 'row' }, b('rename', 'Rename'), b('delete', 'Delete vault', 'danger')),
+      h('p', { class: 'small muted', text: est }),
+      h('p', { class: 'small muted mono', id: 'set-about', text: 'Vault Notes v' + APP_VERSION + ' · format v' + v.header.v + ' · AES-256-GCM · ' + kdfLabel(v.header.kdf) }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => close() }, 'Done')));
+  });
+  if (act === 'export') return exportVaults([v]);
+  if (act === 'pinoff') { S.pin = null; return toast('PIN removed.'); }
+  if (act === 'pin') {
+    const pin = await modal('Set a quick-lock PIN', close => {
+      const p = h('input', { id: 'pin-new', type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 12 });
+      const f = h('form', { class: 'stack' }, h('label', {}, 'PIN (6 to 12 digits)', p), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Set PIN')));
+      f.addEventListener('submit', e => { e.preventDefault(); if (!/^\d{6,12}$/.test(p.value)) return toast('Use 6 to 12 digits.'); close(p.value); });
+      return f;
+    });
+    if (!pin) return;
+    S.pin = { vaultId: v.id, wrap: await VN.pinWrap(S.session, pin), sk: S.sk, tries: 0, until: Date.now() + 12 * 36e5 };
+    return toast('PIN set for this session. "Lock" now asks for the PIN.');
+  }
+  if (act === 'pass') {
+    if (!await warnBox('Change the passphrase?', [
+      'The current passphrase stops opening this vault on this device as soon as you confirm.',
+      'There is no reset. If you forget the new passphrase, the notes cannot be recovered by anyone.',
+      'Backup packages you saved earlier still open with the old passphrase, so keep a record of it or replace those backups.',
+      'Other devices keep using the old passphrase until you import a fresh package there.'], 'Continue')) return;
+    const cur = await verifyPassphrase('Current passphrase'); if (!cur) return;
+    const np = await modal('New passphrase', close => {
+      const a = h('input', { id: 'np-1', type: 'password', autocomplete: 'new-password' }), b2 = h('input', { id: 'np-2', type: 'password', autocomplete: 'new-password' });
+      const ok = h('input', { type: 'checkbox', id: 'np-ok' });
+      const f = h('form', { class: 'stack' }, h('label', {}, 'New passphrase (spaces are allowed and count)', a), h('label', {}, 'New passphrase again', b2),
+        h('label', { class: 'check', for: 'np-ok' }, ok, 'I have recorded the new passphrase somewhere safe, or I am sure I will remember it.'),
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn danger', type: 'submit' }, 'Change passphrase')));
+      f.addEventListener('submit', e => { e.preventDefault(); const s = strength(a.value); if (!s.ok) return toast(s.label); if (a.value !== b2.value) return toast('The two passphrases do not match.');
+        if (v.hint && v.hint.toLowerCase().includes(a.value.toLowerCase())) return toast('Your hint contains this passphrase. Change the hint first.');
+        if (!ok.checked) return toast('Tick the box to confirm you have recorded the new passphrase.'); close(a.value); });
+      return f;
+    });
+    if (!np) return;
+    v.header = await VN.changePassphrase({ ...v, sk: S.sk }, S.session, np); await Store.putVault(v);
+    return toast('Passphrase changed. Export a fresh backup package now.');
+  }
+  if (act === 'kdf') {
+    if (!await warnBox('Upgrade this vault to Argon2id?', [
+      'Your passphrase, Secret Key and notes all stay the same. Only the way the passphrase is turned into a key changes.',
+      'Unlocking takes about a second longer, more on older phones.',
+      'Every device that opens this vault needs Vault Notes 0.4.0 or later. Earlier copies of the app cannot open it afterwards.',
+      'Backup packages saved earlier keep the old protection, so export a fresh package afterwards.'], 'Continue')) return;
+    const cur = await verifyPassphrase('Enter the passphrase', 'Needed to re-lock the vault with Argon2id.'); if (!cur) return;
+    toast('Upgrading…');
+    v.header = await VN.upgradeKdf({ ...v, sk: S.sk }, S.session, cur); await Store.putVault(v);
+    return toast('Upgraded to Argon2id. Export a fresh backup package now.');
+  }
+  if (act === 'bio') {
+    if (!await Bio.available()) return modal('Biometric unlock is not available here', close => h('div', { class: 'stack' },
+      h('p', { id: 'bio-why', text: Bio.where() === 'file' ? 'This copy of the app is running from a file saved on the device. Face and fingerprint unlock work through a passkey, and a device can only attach a passkey to a web address, so it cannot be set up here.'
+        : Bio.where() === 'preview' ? 'This copy is running inside a preview, where passkeys are switched off. Face and fingerprint unlock work through a passkey, so it cannot be set up here.'
+        : 'This browser or device does not offer a built-in face, fingerprint or screen-lock check to web pages.' }),
+      h('p', { class: 'muted', text: 'The passphrase and the quick-lock PIN work as normal. Biometric unlock becomes available when the same file is opened from an https address.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => close() }, 'Close'))));
+    if (!await verifyPassphrase('Confirm it is you', 'Changing how this vault unlocks needs the passphrase.')) return;
+    const cur = v.bio ? v.bio.mode : 'off';
+    const pick = await modal('Biometric unlock for "' + v.name + '"', close => {
+      const opt = (id, val, title, text) => h('label', { class: 'check', for: 'bio-m-' + id }, h('input', { type: 'radio', name: 'bio-mode', id: 'bio-m-' + id, value: val, checked: cur === val }),
+        h('span', {}, h('strong', { text: title }), h('br'), h('span', { class: 'small muted', text: text })));
+      const pin = h('input', { id: 'bio-pin', type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 12, placeholder: 'Only for Biometrics + PIN' });
+      const f = h('form', { class: 'stack' },
+        opt('bio', 'bio', 'Biometrics only', 'Quickest. Face, fingerprint or screen lock opens the vault.'),
+        opt('pin', 'bio+pin', 'Biometrics + PIN', 'Both are needed. The PIN is useless without this device, so it cannot be guessed from a copy of the storage.'),
+        opt('pass', 'bio+pass', 'Biometrics + passphrase', 'Strictest. The Secret Key is locked behind biometrics and the passphrase is needed every time.'),
+        opt('off', 'off', 'Off', 'Passphrase only.'),
+        h('label', {}, 'PIN (6 to 12 digits)', pin),
+        h('p', { class: 'small muted', text: 'The passphrase always works as a fallback, and the first two options ask for it every ' + BIO_PASS_DAYS + ' days.' }),
+        h('div', { class: 'notice', text: 'Saving will make your device offer to create a passkey called "Vault: ' + v.name + '". That is expected: the passkey is how the device releases the key after your face or fingerprint. It is not a login and is never sent anywhere. Each device is set up separately.' }),
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'bio-save' }, 'Save')));
+      f.addEventListener('submit', async e => {
+        e.preventDefault();
+        const mode = (f.querySelector('input[name=bio-mode]:checked') || {}).value;
+        if (!mode) return toast('Choose an option.');
+        if (mode === 'bio+pin' && !/^\d{6,12}$/.test(pin.value)) return toast('Use 6 to 12 digits for the PIN.');
+        if (mode === 'off') return close({ mode });
+        const btn = $('#bio-save'); btn.disabled = true; btn.textContent = 'Waiting for your device…';
+        try { close({ mode, pin: pin.value, en: await Bio.enrol(v) }); }       // called straight from the tap, as browsers require
+        catch (err) { toast(err.message); if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Save'; } }
+      });
+      return f;
+    });
+    if (!pick) return;
+    const wasStrict = v.bio && v.bio.mode === 'bio+pass';
+    if (pick.mode === 'off') {
+      if (!v.bio) return;
+      if (wasStrict) v.sk = S.sk;
+      delete v.bio; await Store.putVault(v);
+      return toast('Biometric unlock turned off. You can delete the passkey "Vault: ' + v.name + '" in your device\'s password settings.');
+    }
+    const base = { credId: pick.en.credId, prfSalt: pick.en.prfSalt, lastPass: Date.now() };
+    if (pick.mode === 'bio+pass') { v.bio = { ...base, mode: 'bio+pass', skBox: await VN.bioWrapSK(v.id, pick.en.prfOut, S.sk) }; v.sk = null; }
+    else { const w = await VN.bioWrapMK(S.session, pick.en.prfOut, pick.mode === 'bio+pin' ? pick.pin : null); v.bio = { ...base, mode: w.mode, box: w.box, pinSalt: w.pinSalt }; if (wasStrict) v.sk = S.sk; }
+    await Store.putVault(v);
+    return toast('Biometric unlock is on: ' + BIO_LABEL[v.bio.mode] + '.');
+  }
+  if (act === 'hint') {
+    const ht = await modal('Passphrase hint', close => {
+      const i = h('input', { id: 'hint-in', value: v.hint || '', maxlength: 120, autocomplete: 'off' });
+      const f = h('form', { class: 'stack' }, h('label', {}, 'Hint (leave empty to remove it)', i),
+        h('p', { class: 'small muted', text: 'Shown on the unlock screen and not encrypted. Never put the passphrase itself here.' }),
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Save hint')));
+      f.addEventListener('submit', e => { e.preventDefault(); close({ text: i.value.trim() }); });
+      return f;
+    });
+    if (!ht) return;
+    v.hint = ht.text; await Store.putVault(v); return toast(ht.text ? 'Hint saved.' : 'Hint removed.');
+  }
+  if (act === 'newsk') {
+    if (!await warnBox('Change the Secret Key?', [
+      'A new Secret Key is generated and the current one stops opening this vault on this device.',
+      'Your printed recovery sheet becomes out of date. You will need to save the new one before you can continue.',
+      'Backup packages you saved earlier still need the OLD key, so keep it with them or replace those backups.',
+      'Other devices keep using the old key until you import a fresh package there and enter the new key.'], 'Continue')) return;
+    const cur = await verifyPassphrase('Enter the passphrase', 'Needed to lock the vault with the new Secret Key.'); if (!cur) return;
+    const nk = await VN.changeSecretKey({ ...v, sk: S.sk }, S.session, cur);
+    const wasStrict = v.bio && v.bio.mode === 'bio+pass';
+    if (wasStrict) delete v.bio;       // the old key was the one locked behind biometrics
+    v.header = nk.header; v.sk = nk.sk; S.sk = nk.sk; await Store.putVault(v);
+    if (wasStrict) toast('Biometric unlock was turned off because it guarded the old key. Set it up again in Settings.');
+    return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: v.sk }),
+      h('div', { class: 'notice', text: 'Save this now and destroy the old recovery sheet. Backup packages made before this moment still need the old key, so export a fresh package too.' }),
+      h('label', { class: 'check', for: 'newsk-ok' }, h('input', { type: 'checkbox', id: 'newsk-ok', onchange: e => { $('#newsk-done').disabled = !e.target.checked; } }), 'I have saved the new Secret Key somewhere other than this device.'),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
+        h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'),
+        h('button', { class: 'btn primary', id: 'newsk-done', disabled: true, onclick: () => close() }, 'Done'))), { sticky: true });
+  }
+  if (act === 'sk') {
+    if (!await verifyPassphrase('Confirm it is you', 'Enter the passphrase to show the Secret Key.')) return;
+    return modal('Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'sk-val', text: S.sk }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
+        h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'),
+        h('button', { class: 'btn primary', onclick: () => close() }, 'Done'))));
+  }
+  if (act === 'rename') {
+    const nm = await modal('Rename vault', close => {
+      const i = h('input', { id: 'rn-name', value: v.name, maxlength: 60 });
+      const f = h('form', { class: 'stack' }, h('label', {}, 'Vault name', i), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Rename')));
+      f.addEventListener('submit', e => { e.preventDefault(); close(i.value.trim()); });
+      return f;
+    });
+    if (!nm) return;
+    v.name = nm; await Store.putVault(v); const el = document.querySelector('.vname'); if (el) el.textContent = nm; return;
+  }
+  if (act === 'delete') {
+    const typed = await modal('Delete "' + v.name + '" from this device?', close => {
+      const i = h('input', { id: 'del-name', autocomplete: 'off' });
+      const f = h('form', { class: 'stack' }, h('p', { text: 'Every note, file and version in this vault is removed from this device. Backup packages you saved elsewhere are not affected.' }),
+        h('label', {}, 'Type the vault name to confirm', i), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn danger', type: 'submit' }, 'Delete vault')));
+      f.addEventListener('submit', e => { e.preventDefault(); close(i.value.trim()); });
+      return f;
+    });
+    if (typed == null) return;
+    if (typed !== v.name) return toast('The name did not match, so nothing was deleted.');
+    await Store.delVault(v.id); S.vaults = await Store.vaults(); S.pin = null; await lock({ full: true, reason: 'Vault deleted from this device.' });
+  }
+}
+
+// ---------- start ----------
+for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { S.lastActive = Date.now(); }, true);
+addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && S.session) { e.preventDefault(); saveCurrent(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && S.session) saveCurrent(); });
+setInterval(() => {
+  if (S.session && Date.now() - S.lastActive > ((S.vault.settings && S.vault.settings.autoLock) || 5) * 60e3) lock({ reason: 'Locked after a period of no activity.' });
+}, 5000);
+(async () => { S.argon = await initArgon(); S.durable = await Store.init(); S.vaults = await Store.vaults(); render(); })();
+</script>
+</body>
+</html>
