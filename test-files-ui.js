@@ -190,15 +190,15 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
 
   // a memory-only receiver, and what happens when the connection drops
   await A.page.click('#f-disconnect'); await B.page.waitForSelector('#f-connect'); await A.page.waitForSelector('#f-connect');
-  // the side that was left says when and why, with a record of the connection; the side that chose to disconnect shows no warning
-  await B.page.waitForSelector('#f-dropped'); assert((await B.page.textContent('#f-dropped')).includes('closed the connection')); const blog = await B.page.textContent('#f-droplog'); assert(blog.includes('connected') && blog.includes('ended:'), blog);
+  // a deliberate disconnect is announced to the other side and is not shown as a fault on either
+  await B.toast('The other device disconnected'); assert.strictEqual(await B.page.locator('#f-dropped').count(), 0);
   assert.strictEqual(await A.page.locator('#f-dropped').count(), 0);
   await M.tab('send'); await pair(A, M); await A.page.setInputFiles('#f-add', [F2]); await A.page.click('#f-send');
   await M.page.waitForSelector('#f-accept'); assert.strictEqual(await M.page.textContent('#f-accept'), 'Receive'); await M.page.click('#f-accept');
   await M.has('Received 1 file'); await A.has('Sent 1 file');
   const [dl3] = await Promise.all([M.page.waitForEvent('download'), M.page.click('#f-save-0')]); assert(fs.readFileSync(await dl3.path()).equals(big));
   await A.page.setInputFiles('#f-add', [F2]); await A.page.click('#f-send'); await M.page.waitForSelector('#f-accept'); await M.page.context().close();
-  await A.toast('connection to the other device'); await A.page.waitForSelector('#f-connect'); await A.page.waitForSelector('#f-dropped');
+  await A.toast('connection to the other device'); await A.page.waitForSelector('#f-connect'); await A.page.waitForSelector('#f-dropped'); const alog = await A.page.textContent('#f-droplog'); assert(alog.includes('connected') && alog.includes('ended:'), alog); assert((await A.page.textContent('#f-dropped')).includes('Connect again'));
   step('a browser without disk access receives into memory and saves; a dropped connection is reported and cleaned up');
 
   // the vault is untouched by the Files tab, and stays open while it is used

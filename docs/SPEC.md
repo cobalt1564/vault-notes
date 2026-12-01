@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.18.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.19.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -79,6 +79,8 @@ Dropbox sees file sizes, counts, change times and the vault's name and hint. It 
 
 **Pairing check.** Each side hashes the two DTLS certificate fingerprints from the local and remote connection descriptions (sorted, SHA-256) and shows four words from the EFF list (about 52 bits). A swapped pairing code gives each side a different pair of fingerprints, so the words differ.
 
+**Meeting through Dropbox.** A `_devices` folder at the top of the app folder (skipped when looking for vaults) holds two kinds of small files. Presence: `p.<device id>.<name, base64url>.json`, rewritten every 40 seconds while the Send tab is open; a device counts as present if its file is under 100 seconds older than the reader's own. Notes: `m.<to>.<from>.offer|answer.json` holding `{code, vaultId, sig}`, where `code` is the usual connection description and `sig = HMAC(macKey, "meet" | vaultId | from | to | kind | code)`. The caller writes an offer and polls for the answer every 2 seconds for a minute; the callee, polling every 5 seconds, answers any fresh offer and deletes it. Notes older than two minutes are deleted. A valid signature (same vault open on both) marks the link verified, because the signed description carries the certificate fingerprint; otherwise the safety words are shown. Dropbox sees device names, when they were present, and the connection descriptions (which include local network addresses). After an unannounced drop, the device with the lower id redials once. A deliberate disconnect sends a goodbye first.
+
 **Importing a package into an existing vault.** The package's items are stored under a separate `pending:<vaultId>` key and applied at the next unlock through the same merge as sync: each stamped entry must carry a valid signature; entries from packages older than change stamps are accepted only if absent locally and they decrypt under the vault key.
 
 ## Automatic backup file
@@ -135,7 +137,7 @@ Browser limits: Chrome and Safari allow a site up to about 60% of the disk; Fire
 
 ## Tests
 
-Fifteen suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
+Sixteen suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; devices finding each other and connecting through a simulated Dropbox; the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
 
 ## Not built yet
 

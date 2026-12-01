@@ -71,10 +71,28 @@ const Dropbox = (() => {
       for (;;) {
         if (!res.ok) throw new Error('Dropbox refused the request (' + (await tag(res)) + ').');
         const j = await res.json();
-        for (const e of j.entries || []) if (e['.tag'] === 'folder') out.push(e.name);
+        for (const e of j.entries || []) if (e['.tag'] === 'folder' && !e.name.startsWith('_')) out.push(e.name);      // folders starting with _ are not vaults
         if (!j.has_more) return out;
         res = await rpc('files/list_folder/continue', { cursor: j.cursor });
       }
+    }
+    // a plain folder of small files, used as a meeting point where this account's devices leave each other notes
+    async function list(path) {
+      const out = []; let res = await rpc('files/list_folder', { path });
+      for (;;) {
+        if (res.status === 409) { const t = await tag(res); if (t.startsWith('path/not_found')) return []; throw new Error('Dropbox refused the request (' + t + ').'); }
+        if (!res.ok) throw new Error('Dropbox refused the request (' + res.status + ').');
+        const j = await res.json();
+        for (const e of j.entries || []) if (e['.tag'] === 'file') out.push({ name: e.name, modified: Date.parse(e.server_modified) || 0 });
+        if (!j.has_more) return out;
+        res = await rpc('files/list_folder/continue', { cursor: j.cursor });
+      }
+    }
+    function box(dir) {
+      const root = '/' + dir + '/';
+      return { list: () => list('/' + dir), get: name => download(root + name),
+        put: async (name, bytes) => { if (!(await upload(root + name, bytes, 'overwrite'))) throw new Error('Dropbox refused the upload.'); },
+        del: name => rpc('files/delete_v2', { path: root + name }).then(() => {}, () => {}) };
     }
     function remote(vaultId) {
       const root = '/' + vaultId + '/';
@@ -94,7 +112,7 @@ const Dropbox = (() => {
         delFile: async name => { await rpc('files/delete_v2', { path: root + name }); },
       };
     }
-    return { remote, folders };
+    return { remote, folders, box };
   }
   return { begin, finish, client };
 })();

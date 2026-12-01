@@ -4,7 +4,17 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.18.2.
+**Release status:** the live web app is at 0.19.0.
+
+## 0.19.0 (1 Dec 2026) Connect devices through Dropbox, with no code
+- The Send tab lists your other devices when a vault that syncs with Dropbox is unlocked. Tap one to connect; no pairing code is exchanged by hand.
+- Each device has a name you can change ("Office PC", "iPhone"). Devices that are not currently on the Send tab show when they were last there.
+- When both devices have the same vault open, the connection is verified with the vault's key, so there are no safety words to compare. Otherwise the four words are shown as before.
+- A connection that drops by accident, most often because a phone left the app for more than a few seconds, is dialled again automatically once both devices have the Send tab on screen again (up to five tries). A deliberate disconnect is announced to the other device and is not treated as a fault.
+- Both devices need the same Dropbox account and app key, the app open on the Send tab at the same time, and (as before) the same network. Files and text still travel directly between the devices; Dropbox only carries the small connection notes.
+- Pairing with a code is still available.
+- Fixed: the tab bar showed a vertical scrollbar on some desktop browsers. Fixed: the connection record showed "\\n" instead of line breaks.
+- Tested against a simulation of Dropbox, not the real service.
 
 ## 0.18.2 (1 Dec 2026)
 - When a device-to-device connection ends, the Send tab now says when and why, and keeps a short record of what the connection went through (for example the app going into the background), which can be copied.

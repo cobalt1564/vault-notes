@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-HLROJx2fHNO4+TK9GPay+T1mEC0NXjvK7FPRHAJDIY0=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-gmdP+d8QNB901I9aC243sl2fUYnfbnP3nYEJozL2BDc=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-FUsFrFbClOBAEhEpfx3EvvkFa70G5WwrBOqq1IxVEmU=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-1rT+jgQj5m2Mybm6rKRfIaH8iyx2PlV3BJLT5XhfVnw=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -138,12 +138,12 @@ details>.stack{margin-top:.7rem}
   .meta{grid-template-columns:1fr}
 }
 @media (max-width:520px){.vault{grid-template-columns:1fr}.vault>.row{justify-content:flex-end}}
-.tabs{display:flex;gap:.1rem;border-bottom:1px solid var(--line);overflow-x:auto}
+.tabs{display:flex;gap:.1rem;border-bottom:1px solid var(--line);overflow-x:auto;overflow-y:hidden}
 .tool{all:unset;box-sizing:border-box;display:grid;gap:.2rem;width:100%;cursor:pointer}
 .tool:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:8px}
 .hex{font:500 .85rem/1.4 var(--mono);overflow-wrap:anywhere}
 .pgout{font:600 1.25rem/1.5 var(--mono);background:var(--sunk);border:1px dashed var(--line);border-radius:8px;padding:.8rem;overflow-wrap:anywhere}
-.tab{background:none;border:0;border-bottom:3px solid transparent;padding:.5rem .9rem;cursor:pointer;color:var(--muted);font-weight:600;margin-bottom:-1px}
+.tab{background:none;border:0;border-bottom:3px solid transparent;padding:.5rem .9rem;cursor:pointer;color:var(--muted);font-weight:600;white-space:nowrap}
 .tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
 .drop{border:2px dashed var(--line);border-radius:10px;padding:1rem;display:grid;gap:.6rem;justify-items:start}
 .drop.over{border-color:var(--accent);background:var(--sunk)}
@@ -750,10 +750,28 @@ const Dropbox = (() => {
       for (;;) {
         if (!res.ok) throw new Error('Dropbox refused the request (' + (await tag(res)) + ').');
         const j = await res.json();
-        for (const e of j.entries || []) if (e['.tag'] === 'folder') out.push(e.name);
+        for (const e of j.entries || []) if (e['.tag'] === 'folder' && !e.name.startsWith('_')) out.push(e.name);      // folders starting with _ are not vaults
         if (!j.has_more) return out;
         res = await rpc('files/list_folder/continue', { cursor: j.cursor });
       }
+    }
+    // a plain folder of small files, used as a meeting point where this account's devices leave each other notes
+    async function list(path) {
+      const out = []; let res = await rpc('files/list_folder', { path });
+      for (;;) {
+        if (res.status === 409) { const t = await tag(res); if (t.startsWith('path/not_found')) return []; throw new Error('Dropbox refused the request (' + t + ').'); }
+        if (!res.ok) throw new Error('Dropbox refused the request (' + res.status + ').');
+        const j = await res.json();
+        for (const e of j.entries || []) if (e['.tag'] === 'file') out.push({ name: e.name, modified: Date.parse(e.server_modified) || 0 });
+        if (!j.has_more) return out;
+        res = await rpc('files/list_folder/continue', { cursor: j.cursor });
+      }
+    }
+    function box(dir) {
+      const root = '/' + dir + '/';
+      return { list: () => list('/' + dir), get: name => download(root + name),
+        put: async (name, bytes) => { if (!(await upload(root + name, bytes, 'overwrite'))) throw new Error('Dropbox refused the upload.'); },
+        del: name => rpc('files/delete_v2', { path: root + name }).then(() => {}, () => {}) };
     }
     function remote(vaultId) {
       const root = '/' + vaultId + '/';
@@ -773,7 +791,7 @@ const Dropbox = (() => {
         delFile: async name => { await rpc('files/delete_v2', { path: root + name }); },
       };
     }
-    return { remote, folders };
+    return { remote, folders, box };
   }
   return { begin, finish, client };
 })();
@@ -1572,7 +1590,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.18.2';
+const APP_VERSION = '0.19.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -3069,14 +3087,105 @@ async function openArchive(file) {
   }
   F.busy = false; fstatus('', 0, 0); renderFiles();
 }
+// ---------- meeting through Dropbox: devices signed in to the same app folder find each other, with no pairing code ----------
+// Each device leaves a small "I am here" file in a _devices folder, and a device that wants to connect leaves the other a note
+// holding its connection details; the other replies the same way. The notes are signed with the vault's key, so when both
+// devices have the same vault open they know the details were not swapped. What then flows is a direct connection, as before.
+const Meet = { devices: [], busy: false, lastSeen: 0, lastTick: 0, dialing: null, err: '' };
+const ME = DEVICE.replace(/[^A-Za-z0-9]/g, '').toLowerCase().slice(0, 40);
+const meetName = () => { try { const n = localStorage.getItem('vn-device-name'); if (n) return n; } catch (e) {} const u = navigator.userAgent; return /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android phone' : /Mac/.test(u) ? 'Mac' : /Windows/.test(u) ? 'Windows PC' : 'Computer'; };
+const meetReady = () => !!(S.session && S.vault && S.vault.sync && S.vault.sync.dropbox);
+const meetBox = async () => (await dropboxClient()).box('_devices');
+const meetSig = async (from, to, kind, code) => VN.b64(new Uint8Array(await crypto.subtle.sign('HMAC', S.session.macKey, new TextEncoder().encode(['meet', S.vault.id, from, to, kind, code].join('|')))));
+const meetNote = async (from, to, kind, code) => new TextEncoder().encode(JSON.stringify({ code, vaultId: S.vault.id, sig: await meetSig(from, to, kind, code) }));
+const meetCheck = async (msg, from, to, kind) => !!msg && msg.vaultId === S.vault.id && msg.sig === await meetSig(from, to, kind, msg.code);
+const meetPaint = () => { const el = $('#meet'); if (el && S.view === 'send') el.replaceWith(meetPanel()); };
+async function meetTick() {
+  if (Meet.busy || S.view !== 'send' || document.hidden || !meetReady()) return;
+  Meet.busy = true; Meet.lastTick = Date.now();
+  try {
+    const box = await meetBox(), mine = 'p.' + ME + '.' + PK.b64u(new TextEncoder().encode(meetName())) + '.json';
+    if (Date.now() - Meet.lastSeen > 40000) { await box.put(mine, new TextEncoder().encode('{}')); Meet.lastSeen = Date.now(); }
+    const all = await box.list(), me = all.find(f => f.name === mine), ref = me ? me.modified : Date.now(), devs = new Map();
+    for (const f of all) {
+      const m = f.name.match(/^p\.([a-z0-9]+)\.([A-Za-z0-9_-]*)\.json$/); if (!m) continue;
+      if (m[1] === ME) { if (f.name !== mine) box.del(f.name); continue; }                  // an older name of this device
+      let name; try { name = new TextDecoder().decode(PK.unb64u(m[2])).replace(/[\x00-\x1f]/g, '').slice(0, 40) || 'Unnamed device'; } catch (e) { continue; }
+      const prev = devs.get(m[1]); if (!prev || f.modified > prev.seen) devs.set(m[1], { id: m[1], name, seen: f.modified, online: ref - f.modified < 100000 });
+    }
+    Meet.devices = [...devs.values()].filter(d => ref - d.seen < 30 * 864e5).sort((a, b) => (b.online - a.online) || a.name.localeCompare(b.name));
+    for (const f of all) {
+      const m = f.name.match(/^m\.([a-z0-9]+)\.([a-z0-9]+)\.(offer|answer)\.json$/); if (!m || m[1] !== ME) continue;
+      if (ref - f.modified > 120000) { box.del(f.name); continue; }                           // stale notes are cleared away
+      if (m[3] === 'offer' && !F.link && !Meet.dialing) { await meetAnswer(box, m[2], f.name, devs.get(m[2])); break; }
+    }
+    // A link that dropped by accident (typically a phone leaving the app for a while) is dialled again by one side, the one with
+    // the lower id, as soon as the other is seen to be back. Up to five tries, so a phone that stays away a few minutes is still caught.
+    if (F.dropped && (F.dropped.tries || 0) < 5 && F.lastPeer && !F.link && !Meet.dialing) { const d = devs.get(F.lastPeer); if (d && d.online && ME < F.lastPeer) { F.dropped.tries = (F.dropped.tries || 0) + 1; meetConnect(d, true); } }
+    Meet.err = '';
+  } catch (e) { Meet.err = (e && e.message) || 'Dropbox could not be reached.'; }
+  Meet.busy = false; meetPaint();
+}
+async function meetAnswer(box, from, fname, dev) {
+  let msg = null; try { const raw = await box.get(fname); msg = raw && JSON.parse(new TextDecoder().decode(raw)); } catch (e) {}
+  box.del(fname); if (!msg || typeof msg.code !== 'string') return;
+  const verified = await meetCheck(msg, from, ME, 'offer'), name = (dev && dev.name) || 'another device';
+  Meet.dialing = from; meetPaint();
+  try {
+    const a = await Peer.answer(msg.code);
+    await box.put('m.' + from + '.' + ME + '.answer.json', await meetNote(ME, from, 'answer', a.code));
+    Promise.race([a.link, sleep(60000).then(() => { a.cancel(); throw new Error(name + ' asked to connect but the connection did not complete.'); })])
+      .then(link => { link.verified = verified; link.peer = from; link.peerName = name; adoptLink(link); }, e => toast((e && e.message) || 'The connection did not complete.'))
+      .finally(() => { Meet.dialing = null; meetPaint(); });
+  } catch (e) { Meet.dialing = null; toast((e && e.message) || 'The connection did not complete.'); }
+}
+async function meetConnect(dev, quiet) {
+  if (F.link || Meet.dialing) return;
+  if (!meetReady()) return toast('Open the vault that syncs with Dropbox first.');
+  Meet.dialing = dev.id; meetPaint();
+  let o = null;
+  try {
+    const box = await meetBox(); o = await Peer.offer();
+    const sent = 'm.' + dev.id + '.' + ME + '.offer.json', back = 'm.' + ME + '.' + dev.id + '.answer.json';
+    await box.del(back); await box.put(sent, await meetNote(ME, dev.id, 'offer', o.code));
+    let raw = null; for (let i = 0; i < 30 && !raw; i++) { await sleep(2000); if (F.link) { o.cancel(); box.del(sent); return; } raw = await box.get(back); }
+    if (!raw) { box.del(sent); throw new Error(dev.name + ' did not answer. It needs the app open on the Send tab, with the same vault unlocked.'); }
+    box.del(back); const msg = JSON.parse(new TextDecoder().decode(raw));
+    const link = await o.accept(msg.code); o = null;
+    link.verified = await meetCheck(msg, dev.id, ME, 'answer'); link.peer = dev.id; link.peerName = dev.name; adoptLink(link);
+  } catch (e) { if (o) o.cancel(); if (!quiet) toast((e && e.message) || 'Could not connect.'); }
+  finally { Meet.dialing = null; meetPaint(); }
+}
+function meetPanel() {
+  const rename = () => modal('Name of this device', close => { const i = h('input', { id: 'meet-name', value: meetName(), maxlength: 30 });
+    const f = h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); const n = i.value.trim(); if (!n) return toast('Enter a name.'); try { localStorage.setItem('vn-device-name', n); } catch (x) {} Meet.lastSeen = 0; close(); meetPaint(); meetTick(); } },
+      h('label', {}, 'How this device appears to your others', i), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'meet-name-ok' }, 'Save')));
+    return f; });
+  return h('div', { class: 'stack', id: 'meet', style: 'gap:.45rem' }, h('h3', { text: 'Your devices' }),
+    !meetReady() ? h('p', { class: 'small muted', id: 'meet-off', text: 'Unlock a vault that syncs with Dropbox on each device, and your devices appear here, ready to connect without a code.' })
+    : [Meet.devices.length ? h('div', { class: 'stack', id: 'meet-list', style: 'gap:.4rem' }, Meet.devices.map(d => h('div', { class: 'row', style: 'justify-content:space-between' },
+          h('div', {}, h('strong', { text: d.name }), h('div', { class: 'small ' + (d.online ? 'good' : 'muted'), text: d.online ? 'Here now' : 'Last here ' + fmtDate(d.seen) })),
+          h('button', { class: 'btn small' + (d.online ? ' primary' : ''), 'data-meet': d.id, disabled: !d.online || !!Meet.dialing, onclick: () => meetConnect(d) }, Meet.dialing === d.id ? 'Connecting…' : 'Connect'))))
+        : h('p', { class: 'small muted', id: 'meet-none', text: 'No other devices seen yet. On the other device, unlock this vault and open the Send tab.' }),
+      h('div', { class: 'row small' }, h('span', { class: 'muted', id: 'meet-me', text: 'This device appears as "' + meetName() + '".' }), h('button', { class: 'link', type: 'button', id: 'meet-rename', onclick: rename }, 'Rename')),
+      Meet.err ? h('p', { class: 'small bad', text: Meet.err }) : null,
+      h('p', { class: 'small muted', text: 'Both devices need this tab open at the same time. They find each other through your Dropbox folder; files and text still travel directly between them.' })]);
+}
+setInterval(() => { if (S.view === 'send' && !F.link) meetTick(); }, 5000);
+// coming back to the app: look straight away, so a dropped link is picked up again without waiting
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view === 'send' && !F.link) { Meet.lastSeen = 0; setTimeout(meetTick, 300); } });
+
 // ---- direct transfer between two paired devices ----
-async function connectFiles() {
-  const link = await pairDialog(); if (!link) return;
+async function connectFiles() { const link = await pairDialog(); if (link) adoptLink(link); }
+function adoptLink(link) {
+  if (F.link) { link.close(); return; }
+  F.byed = false; F.lastPeer = link.peer || null;
   F.link = link; F.offer = null; F.inc = null; F.chain = Promise.resolve(); F.dropped = null;
   link.listen(m => { F.chain = F.chain.then(() => onFilesMsg(m)).catch(failIncoming); });
   link.onclose(gone => {
     if (F.link !== link) return;
-    const why = gone && gone.message; F.dropped = why && why !== 'Closed.' ? { at: Date.now(), why, log: (link.log || []).slice() } : null;
+    const why = gone && gone.message; F.dropped = why && why !== 'Closed.' && !F.byed ? { at: Date.now(), why, log: (link.log || []).slice() } : null;
+    if (F.byed) toast('The other device disconnected.');
     F.link = null; F.offer = null; if (F.textAck) F.textAck.reject(new Error('The connection to the other device closed.'));
     const err = new Error('The connection to the other device closed.');
     if (F.out) { F.out.accepted.reject(err); F.out.finished.reject(err); }
@@ -3084,9 +3193,10 @@ async function connectFiles() {
     renderFiles();
   });
   link.send({ t: 'x-hello', proto: 1 }).catch(() => {});
-  renderFiles(); toast('Connected. Either device can now send files to the other.');
+  renderFiles(); toast('Connected' + (link.peerName ? ' to ' + link.peerName : '') + '. Either device can now send files to the other.');
 }
-function disconnectFiles() { const l = F.link; if (l) l.close(); }
+// tell the other side this is deliberate, so it does not treat it as a fault or try to reconnect
+function disconnectFiles() { const l = F.link; if (!l) return; l.send({ t: 'x-bye' }).catch(() => {}); setTimeout(() => l.close(), 250); }
 async function failIncoming(e) {
   const inc = F.inc; F.inc = null;
   if (inc && inc.cur) { try { await inc.cur.w.abort(); } catch (x) {} }
@@ -3103,6 +3213,7 @@ async function onFilesMsg(m) {
   }
   const out = F.out && F.out.id === m.id ? F.out : null, inc = F.inc && F.inc.id === m.id ? F.inc : null;
   if (m.t === 'hello') return toast('The other device is trying to sync a vault. Ask it to open the Send tab instead.');
+  if (m.t === 'x-bye') { F.byed = true; return; }
   if (m.t === 'x-text') {
     if (typeof m.text !== 'string' || m.text.length > 1000000) return;
     F.texts.unshift({ text: m.text, at: Date.now() }); F.texts.length = Math.min(F.texts.length, 20);
@@ -3275,7 +3386,7 @@ function viewFiles() {
       h('div', { class: 'row' }, h('button', { class: 'btn', id: 'f-open-btn', disabled: F.busy, onclick: () => openIn.click() }, 'Choose a file to open'))));
 }
 function viewSend() {
-  F.unseen = false;
+  F.unseen = false; if (!F.link && Date.now() - Meet.lastTick > 3000) setTimeout(meetTick, 0);
   const o = F.offer, canDir = canPick() && !!window.showDirectoryPicker;
   return h('main', { class: 'screen' }, head(), tabs('send'),
     h('p', { class: 'muted', text: 'Move files and text between your devices right now. Everything goes straight from one device to the other and is stored nowhere in between.' }),
@@ -3285,12 +3396,13 @@ function viewSend() {
       h('div', { class: 'row end' }, h('button', { class: 'btn', id: 'f-decline', onclick: declineOffer }, 'Decline'), h('button', { class: 'btn primary', id: 'f-accept', onclick: acceptOffer }, canDir ? 'Choose where to save' : 'Receive'))),
     statusCard('send'), resultCard('send'),
     h('div', { class: 'card' }, h('h2', { text: 'Connection' }),
-      F.link ? [h('p', { id: 'f-linked', class: 'good', text: 'Connected to another device. Either one can send to the other.' }), checkLine(F.link, 'f-check')]
-             : [F.dropped ? h('div', { class: 'notice', id: 'f-dropped' }, h('div', { text: 'The connection ended at ' + new Date(F.dropped.at).toLocaleTimeString() + '. ' + F.dropped.why + ' Connect again to carry on.' }),
-                 h('details', {}, h('summary', { class: 'small', text: 'What the connection went through' }), h('div', { class: 'small mono', id: 'f-droplog', style: 'white-space:pre-wrap', text: F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\\n') }),
-                   h('div', {}, h('button', { class: 'btn small', onclick: () => copyText(F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\\n'), 'Copied') }, 'Copy')))) : null,
+      F.link ? [h('p', { id: 'f-linked', class: 'good', text: 'Connected to ' + (F.link.peerName || 'another device') + '. Either one can send to the other.' }), checkLine(F.link, 'f-check')]
+             : [F.dropped ? h('div', { class: 'notice', id: 'f-dropped' }, h('div', { text: 'The connection ended at ' + new Date(F.dropped.at).toLocaleTimeString() + '. ' + F.dropped.why + ' ' + (F.lastPeer && meetReady() ? 'It reconnects by itself once both devices have this tab on screen again.' : 'Connect again to carry on.') }),
+                 h('details', {}, h('summary', { class: 'small', text: 'What the connection went through' }), h('div', { class: 'small mono', id: 'f-droplog', style: 'white-space:pre-wrap', text: F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\n') }),
+                   h('div', {}, h('button', { class: 'btn small', onclick: () => copyText(F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\n'), 'Copied') }, 'Copy')))) : null,
                h('p', { class: 'muted', text: 'Open this tab on both devices, on the same network, and pair them with a code. Keep the app on screen on both; a phone that switches to another app or locks its screen for long loses the connection.' })],
-      h('div', { class: 'row' }, F.link ? h('button', { class: 'btn', id: 'f-disconnect', onclick: disconnectFiles }, 'Disconnect') : h('button', { class: 'btn primary', id: 'f-connect', onclick: connectFiles }, 'Connect to a device'))),
+      h('div', { class: 'row' }, F.link ? h('button', { class: 'btn', id: 'f-disconnect', onclick: disconnectFiles }, 'Disconnect') : h('button', { class: 'btn' + (meetReady() ? '' : ' primary'), id: 'f-connect', onclick: connectFiles }, meetReady() ? 'Connect another way, with a code' : 'Connect to a device')),
+      F.link ? null : meetPanel()),
     F.link ? pickCard('Files to send', h('div', { class: 'stack', style: 'gap:.6rem' },
       h('label', { class: 'check', for: 'f-sealed' }, h('input', { type: 'checkbox', id: 'f-sealed' }), 'Keep encrypted on arrival (you choose a passphrase; nothing readable is written on the other device)'),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'f-send', disabled: F.busy || !F.picked.length, onclick: sendPicked }, 'Send to the connected device'),
@@ -3623,7 +3735,7 @@ function scanTextQR() {
 }
 // four words that are the same on both devices only when the connection really is between those two devices
 const checkWords = link => link && link.check ? [0, 1, 2, 3].map(i => WORDS[(((link.check[i * 4] << 24) | (link.check[i * 4 + 1] << 16) | (link.check[i * 4 + 2] << 8) | link.check[i * 4 + 3]) >>> 0) % WORDS.length]).join(' ') : '';
-const checkLine = (link, id) => { const w = checkWords(link); return w ? h('div', { class: 'notice', id }, h('div', { class: 'small', text: 'Safety check: the other device should show these same four words. If it does not, someone may be in the middle; disconnect.' }), h('strong', { class: 'mono', id: id + '-words', text: w })) : null; };
+const checkLine = (link, id) => { if (link && link.verified) return h('div', { class: 'small good', id: id + '-verified', text: 'Verified: the other device proved it holds this vault\'s key, so there is nothing to compare.' }); const w = checkWords(link); return w ? h('div', { class: 'notice', id }, h('div', { class: 'small', text: 'Safety check: the other device should show these same four words. If it does not, someone may be in the middle; disconnect.' }), h('strong', { class: 'mono', id: id + '-words', text: w })) : null; };
 // Walks two devices through exchanging pairing codes. Resolves to an open link, or undefined if cancelled.
 function pairDialog() {
   if (!Peer.supported()) { toast('This browser cannot make direct connections to other devices.'); return Promise.resolve(undefined); }
