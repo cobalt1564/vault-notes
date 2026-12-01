@@ -13,7 +13,7 @@ Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.co
 - A connection that drops by accident, most often because a phone left the app for more than a few seconds, is dialled again automatically once both devices have the Send tab on screen again (up to five tries). A deliberate disconnect is announced to the other device and is not treated as a fault.
 - Both devices need the same Dropbox account and app key, the app open on the Send tab at the same time, and (as before) the same network. Files and text still travel directly between the devices; Dropbox only carries the small connection notes.
 - Pairing with a code is still available.
-- Fixed: the tab bar showed a vertical scrollbar on some desktop browsers. Fixed: the connection record showed "\\n" instead of line breaks.
+- Fixed: the tab bar showed a vertical scrollbar on some desktop browsers. Fixed: the connection record showed "\n" as text instead of line breaks.
 - Tested against a simulation of Dropbox, not the real service.
 
 ## 0.18.2 (1 Dec 2026)
