@@ -147,8 +147,12 @@ details>.stack{margin-top:.7rem}
 /*__CORE__*/
 </script>
 <script>
+/* Argon2id: hash-wasm 4.12.0 (MIT), bundled so nothing is fetched at run time */
+/*__ARGON__*/
+</script>
+<script>
 'use strict';
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -302,7 +306,7 @@ const Bio = {
 };
 
 // ---------- state ----------
-const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false, sk: null, usePass: false, bioTries: 0 };
+const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false, argon: false, sk: null, usePass: false, bioTries: 0 };
 const E = { note: null, savedKey: null, savedJSON: null, isNew: false, timer: null, chain: Promise.resolve(), mode: 'edit' };
 const contentKey = n => JSON.stringify({ ...n, updated: 0 });
 
@@ -319,13 +323,23 @@ function strength(p) {
   if (bits < 90) return { bits, label: 'Good.', ok: true };
   return { bits, label: 'Strong.', ok: true };
 }
+const kdfLabel = k => k.alg === VN.ARGON ? 'Argon2id (' + Math.round(k.m / 1024) + ' MiB, ' + k.t + ' passes)' : 'PBKDF2-HMAC-SHA-512 (' + k.iter.toLocaleString('en') + ' rounds)';
+async function initArgon() {
+  try {
+    if (!window.hashwasm || !window.hashwasm.argon2id) return false;
+    const fn = ({ password, salt, m, t, p }) => window.hashwasm.argon2id({ password, salt, parallelism: p, iterations: t, memorySize: m, hashLength: 32, outputType: 'binary' });
+    const probe = await fn({ password: new Uint8Array([1]), salt: new Uint8Array(16), m: 64, t: 1, p: 1 });   // proves WebAssembly is allowed here
+    if (!probe || probe.length !== 32) return false;
+    VN.setArgon2(fn); return true;
+  } catch (e) { return false; }
+}
 function recoverySheet(v) {
   return ['VAULT NOTES RECOVERY SHEET', '==========================', '', 'Vault name:  ' + v.name, 'Created:     ' + new Date(v.created).toDateString(), '',
     'Secret Key:  ' + (S.sk || v.sk), '', v.hint ? 'Hint:        ' + v.hint : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
     'TO OPEN THIS VAULT ON A NEW DEVICE', '1. Open the Vault Notes app (a single HTML file) in any modern browser.',
     '2. Choose "Import package" and pick the backup file for this vault.', '3. Enter the Secret Key above and the passphrase.', '',
     'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
-    'Technical: format v1, AES-256-GCM, key from PBKDF2-HMAC-SHA-512 (' + v.header.kdf.iter.toLocaleString('en') + ' rounds) + HKDF with the Secret Key.'].filter(l => l !== null).join('\n');
+    'Technical: format v1, AES-256-GCM, key from ' + kdfLabel(v.header.kdf) + ' + HKDF with the Secret Key.'].filter(l => l !== null).join('\n');
 }
 
 // ---------- vault data operations ----------
@@ -471,7 +485,8 @@ function viewPicker() {
       h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Import package'),
       S.vaults.length > 1 && h('button', { class: 'btn', onclick: () => exportVaults(S.vaults) }, 'Export all vaults')),
     fileIn,
-    h('p', { class: 'small muted', text: 'A browser can clear stored data. Save a backup package regularly and keep each vault\'s recovery sheet somewhere safe.' }));
+    h('p', { class: 'small muted', text: 'A browser can clear stored data. Save a backup package regularly and keep each vault\'s recovery sheet somewhere safe.' }),
+    h('p', { class: 'small muted', id: 'kdf-note', text: S.argon ? 'New vaults are protected with Argon2id.' : 'Argon2id cannot run on this page, so new vaults use PBKDF2 and Argon2id vaults cannot be opened here.' }));
 }
 function viewCreate() {
   const name = h('input', { id: 'cv-name', maxlength: 60, placeholder: 'Personal', autocomplete: 'off' });
@@ -810,12 +825,15 @@ async function openSettings() {
       h('div', { class: 'row' }, b('pin', S.pin ? 'Change quick-lock PIN' : 'Set a quick-lock PIN'), S.pin && b('pinoff', 'Remove PIN'), b('pass', 'Change passphrase'), b('hint', v.hint ? 'Edit hint' : 'Add a hint')),
       h('div', { class: 'row' }, b('bio', v.bio ? 'Biometric unlock: ' + BIO_LABEL[v.bio.mode] : 'Set up biometric unlock')),
       h('p', { class: 'small muted', text: 'A PIN only re-opens the vault during this session after a quick lock. Three wrong attempts, 12 hours, or closing the page all bring back the passphrase.' }),
+      v.header.kdf.alg !== VN.ARGON && h('div', { class: 'stack', style: 'gap:.4rem' },
+        h('p', { class: 'small ' + (S.argon ? 'warn' : 'muted'), text: S.argon ? 'This vault uses the older passphrase protection (PBKDF2). Argon2id makes passphrase guessing much more expensive.' : 'This page cannot run Argon2id, so the vault stays on PBKDF2 here.' }),
+        S.argon && h('div', { class: 'row' }, b('kdf', 'Upgrade to Argon2id'))),
       h('h3', { text: 'Recovery and backup' }),
       h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('export', 'Export backup package')),
       h('h3', { text: 'Vault' }),
       h('div', { class: 'row' }, b('rename', 'Rename'), b('delete', 'Delete vault', 'danger')),
       h('p', { class: 'small muted', text: est }),
-      h('p', { class: 'small muted mono', text: 'Vault Notes v' + APP_VERSION + ' · format v' + v.header.v + ' · AES-256-GCM · ' + v.header.kdf.alg + ' ×' + v.header.kdf.iter.toLocaleString('en') }),
+      h('p', { class: 'small muted mono', id: 'set-about', text: 'Vault Notes v' + APP_VERSION + ' · format v' + v.header.v + ' · AES-256-GCM · ' + kdfLabel(v.header.kdf) }),
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => close() }, 'Done')));
   });
   if (act === 'export') return exportVaults([v]);
@@ -852,6 +870,17 @@ async function openSettings() {
     if (!np) return;
     v.header = await VN.changePassphrase({ ...v, sk: S.sk }, S.session, np); await Store.putVault(v);
     return toast('Passphrase changed. Export a fresh backup package now.');
+  }
+  if (act === 'kdf') {
+    if (!await warnBox('Upgrade this vault to Argon2id?', [
+      'Your passphrase, Secret Key and notes all stay the same. Only the way the passphrase is turned into a key changes.',
+      'Unlocking takes about a second longer, more on older phones.',
+      'Every device that opens this vault needs Vault Notes 0.4.0 or later. Earlier copies of the app cannot open it afterwards.',
+      'Backup packages saved earlier keep the old protection, so export a fresh package afterwards.'], 'Continue')) return;
+    const cur = await verifyPassphrase('Enter the passphrase', 'Needed to re-lock the vault with Argon2id.'); if (!cur) return;
+    toast('Upgrading…');
+    v.header = await VN.upgradeKdf({ ...v, sk: S.sk }, S.session, cur); await Store.putVault(v);
+    return toast('Upgraded to Argon2id. Export a fresh backup package now.');
   }
   if (act === 'bio') {
     if (!await Bio.available()) return modal('Biometric unlock is not available here', close => h('div', { class: 'stack' },
@@ -966,7 +995,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && S.s
 setInterval(() => {
   if (S.session && Date.now() - S.lastActive > ((S.vault.settings && S.vault.settings.autoLock) || 5) * 60e3) lock({ reason: 'Locked after a period of no activity.' });
 }, 5000);
-(async () => { S.durable = await Store.init(); S.vaults = await Store.vaults(); render(); })();
+(async () => { S.argon = await initArgon(); S.durable = await Store.init(); S.vaults = await Store.vaults(); render(); })();
 </script>
 </body>
 </html>

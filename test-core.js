@@ -13,10 +13,37 @@ const fails = async (p, label) => { let ok = false; try { await p; } catch (e) {
   }
   assert.throws(() => VN.skDecode('V1-123'));
 
+  // without Argon2 supplied, new vaults fall back to PBKDF2 and Argon2 vaults refuse to open
   const t0 = Date.now();
   const { vault, session } = await VN.createVault('Personal', 'correct horse battery staple');
-  console.log('create (1M iterations):', Date.now() - t0, 'ms');
-  assert.strictEqual(vault.header.kdf.iter, 1000000);
+  console.log('create (PBKDF2, 1M iterations):', Date.now() - t0, 'ms');
+  assert.strictEqual(vault.header.kdf.alg, VN.PBKDF); assert.strictEqual(vault.header.kdf.iter, 1000000);
+  await fails(VN.upgradeKdf(vault, session, 'correct horse battery staple'), 'upgrade without Argon2');
+
+  // Argon2id: the bundled library must match an independent implementation (Python cryptography / OpenSSL)
+  const hw = require('./vendor/hash-wasm-4.12.0-argon2.umd.min.js');
+  const argon = ({ password, salt, m, t, p }) => hw.argon2id({ password, salt, parallelism: p, iterations: t, memorySize: m, hashLength: 32, outputType: 'binary' });
+  const ref = Buffer.from(await argon({ password: enc.encode('correct horse battery staple'), salt: Uint8Array.from({ length: 16 }, (_, i) => i), m: 65536, t: 3, p: 1 })).toString('hex');
+  assert.strictEqual(ref, '0d1a3c6523c8f06e4e0af9c515aa5b5448cfebd6838f2d52c3d8b6ef8ddc3c2e', 'Argon2id output differs from the reference');
+  VN.setArgon2(argon);
+  const t1 = Date.now();
+  const av = await VN.createVault('Argon', 'correct horse battery staple');
+  console.log('create (Argon2id, 64 MiB x3):', Date.now() - t1, 'ms');
+  assert.deepStrictEqual({ ...av.vault.header.kdf, salt: 0 }, { alg: VN.ARGON, m: 65536, t: 3, p: 1, salt: 0 });
+  const arec = { id: 'a', type: 'note', ...(await VN.sealJSON(av.session, 'a', 'note', { x: 1 })) };
+  assert.deepStrictEqual(await VN.openJSON(await VN.openVault(av.vault, 'correct horse battery staple', av.vault.sk), arec), { x: 1 });
+  await fails(VN.openVault(av.vault, 'wrong', av.vault.sk), 'Argon2 wrong passphrase');
+  await fails(VN.openVault(av.vault, 'correct horse battery staple', VN.skEncode(VN.rand(16))), 'Argon2 wrong Secret Key');
+  // credentials changed on an Argon2 vault stay on Argon2; package round trip keeps the parameters
+  const ah = await VN.changePassphrase(av.vault, av.session, 'new argon passphrase'); assert.strictEqual(ah.kdf.alg, VN.ARGON);
+  const [ap] = VN.readPackage(VN.makePackage([VN.packVault(av.vault, [arec])]));
+  assert.deepStrictEqual({ ...ap.vault.header.kdf, salt: 0 }, { alg: VN.ARGON, m: 65536, t: 3, p: 1, salt: 0 });
+  assert.deepStrictEqual(await VN.openJSON(await VN.openVault(ap.vault, 'correct horse battery staple', av.vault.sk), ap.items[0]), { x: 1 });
+  // upgrading a PBKDF2 vault in place keeps the data and both credentials
+  const up = { ...vault, header: await VN.upgradeKdf(vault, session, 'correct horse battery staple') };
+  assert.strictEqual(up.header.kdf.alg, VN.ARGON);
+  const us = await VN.openVault(up, 'correct horse battery staple', vault.sk);
+  assert.deepStrictEqual([...us.mk], [...session.mk], 'same master key after upgrade');
 
   // item round trip
   const note = { title: 'Héllo ✓', body: 'secret body', tags: ['a'] };

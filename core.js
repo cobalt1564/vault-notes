@@ -6,6 +6,12 @@ const VN = (() => {
   const C = globalThis.crypto, subtle = C.subtle;
   const rand = n => C.getRandomValues(new Uint8Array(n));
   const KDF_ITER = 1000000;
+  const PBKDF = 'PBKDF2-SHA512+HKDF', ARGON = 'Argon2id+HKDF';
+  const ARGON_PARAMS = { alg: ARGON, m: 65536, t: 3, p: 1 };      // 64 MiB of memory, 3 passes
+  let argon2 = null;                                             // supplied by the page: ({password, salt, m, t, p}) -> 32 bytes
+  const setArgon2 = fn => { argon2 = fn; };
+  const defaultKdf = () => argon2 ? { ...ARGON_PARAMS } : { alg: PBKDF, iter: KDF_ITER };
+  const kdfParams = k => { const { salt, ...rest } = k; return rest; };
   const FORMAT = 'vaultnotes-package';
 
   function concat(...arrs) {
@@ -57,10 +63,16 @@ const VN = (() => {
 
   // ---- key derivation ----
   async function deriveKEK(pass, skBytes, header, vaultId) {
-    if (header.v !== 1 || header.kdf.alg !== 'PBKDF2-SHA512+HKDF') throw new Error('This vault uses a newer format than this app understands.');
-    const pk = await subtle.importKey('raw', enc.encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
-    const stretched = new Uint8Array(await subtle.deriveBits(
-      { name: 'PBKDF2', hash: 'SHA-512', salt: header.kdf.salt, iterations: header.kdf.iter }, pk, 256));
+    const pw = enc.encode(pass.normalize('NFKC')), k = header.kdf;
+    let stretched;
+    if (header.v === 1 && k.alg === PBKDF) {
+      const pk = await subtle.importKey('raw', pw, 'PBKDF2', false, ['deriveBits']);
+      stretched = new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-512', salt: k.salt, iterations: k.iter }, pk, 256));
+    } else if (header.v === 1 && k.alg === ARGON) {
+      if (!argon2) throw new Error('This vault is protected with Argon2id, which this page is not able to run.');
+      stretched = new Uint8Array(await argon2({ password: pw, salt: k.salt, m: k.m, t: k.t, p: k.p }));
+      if (stretched.length !== 32) throw new Error('Argon2id returned an unexpected result.');
+    } else throw new Error('This vault uses a newer format than this app understands.');
     const ikm = concat(stretched, skBytes);
     const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
     stretched.fill(0); ikm.fill(0);
@@ -83,8 +95,8 @@ const VN = (() => {
       hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
     return { vaultId, mk, wrapKey };
   }
-  async function makeHeader(vaultId, pass, skBytes, mk, iter) {
-    const header = { v: 1, kdf: { alg: 'PBKDF2-SHA512+HKDF', iter: iter || KDF_ITER, salt: rand(16) } };
+  async function makeHeader(vaultId, pass, skBytes, mk, kdf) {
+    const header = { v: 1, kdf: { ...(kdf || defaultKdf()), salt: rand(16) } };
     const kek = await deriveKEK(pass, skBytes, header, vaultId);
     header.mk = await gcmEnc(kek, mk, 'mk|' + vaultId);
     return header;
@@ -93,7 +105,7 @@ const VN = (() => {
   // ---- vault lifecycle ----
   async function createVault(name, pass, opts = {}) {
     const id = uuid(), skBytes = rand(16), mk = rand(32);
-    const header = await makeHeader(id, pass, skBytes, mk, opts.iter);
+    const header = await makeHeader(id, pass, skBytes, mk, opts.kdf || (opts.iter ? { alg: PBKDF, iter: opts.iter } : null));
     const vault = { id, name, created: Date.now(), header, sk: skEncode(skBytes), settings: { autoLock: 5 } };
     return { vault, session: await sessionFromMK(id, mk) };
   }
@@ -106,12 +118,17 @@ const VN = (() => {
     return sessionFromMK(vault.id, mk);
   }
   async function changePassphrase(vault, session, newPass) {
-    return makeHeader(vault.id, newPass, skDecode(vault.sk), session.mk, vault.header.kdf.iter);
+    return makeHeader(vault.id, newPass, skDecode(vault.sk), session.mk, kdfParams(vault.header.kdf));
   }
   async function changeSecretKey(vault, session, pass) {
     const skBytes = rand(16);
-    const header = await makeHeader(vault.id, pass, skBytes, session.mk, vault.header.kdf.iter);
+    const header = await makeHeader(vault.id, pass, skBytes, session.mk, kdfParams(vault.header.kdf));
     return { header, sk: skEncode(skBytes) };
+  }
+  // re-lock the same master key under Argon2id (the passphrase and Secret Key stay the same)
+  async function upgradeKdf(vault, session, pass) {
+    if (!argon2) throw new Error('Argon2id is not able to run on this page.');
+    return makeHeader(vault.id, pass, skDecode(vault.sk), session.mk, { ...ARGON_PARAMS });
   }
   function closeSession(session) { if (session && session.mk) session.mk.fill(0); }
 
@@ -191,7 +208,7 @@ const VN = (() => {
     const h = vault.header;
     return {
       id: vault.id, name: vault.name, created: vault.created, hint: vault.hint || '',
-      header: { v: h.v, kdf: { alg: h.kdf.alg, iter: h.kdf.iter, salt: b64(h.kdf.salt) }, mk: boxOut(h.mk) },
+      header: { v: h.v, kdf: { ...kdfParams(h.kdf), salt: b64(h.kdf.salt) }, mk: boxOut(h.mk) },
       items: items.map(r => ({ id: r.id, type: r.type, ref: r.ref || '', wk: boxOut(r.wk), iv: b64(r.iv), ct: b64(r.ct) })),
     };
   }
@@ -206,13 +223,13 @@ const VN = (() => {
     return p.vaults.map(v => ({
       vault: {
         id: v.id, name: v.name, created: v.created, hint: typeof v.hint === 'string' ? v.hint.slice(0, 120) : '',
-        header: { v: v.header.v, kdf: { alg: v.header.kdf.alg, iter: v.header.kdf.iter, salt: unb64(v.header.kdf.salt) }, mk: boxIn(v.header.mk) },
+        header: { v: v.header.v, kdf: { ...v.header.kdf, salt: unb64(v.header.kdf.salt) }, mk: boxIn(v.header.mk) },
       },
       items: v.items.map(r => ({ id: r.id, vaultId: v.id, type: r.type, ref: r.ref || '', wk: boxIn(r.wk), iv: unb64(r.iv), ct: unb64(r.ct) })),
     }));
   }
 
-  return { KDF_ITER, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
+  return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
     sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage };
 })();
 if (typeof module !== 'undefined') module.exports = VN;

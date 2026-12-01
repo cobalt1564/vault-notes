@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.3.0'));
+  assert((await page.textContent('body')).includes('v0.4.0'));
   await shot('1-picker-empty');
 
   // create: weak passphrase refused, hint containing passphrase refused
@@ -34,6 +34,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   assert(/^V1-/.test(sk1)); assert(await page.isDisabled('#rc-go'));
   await shot('3-recovery');
   await page.check('#rc-chk'); await page.click('#rc-go'); await page.waitForSelector('#new-note');
+  assert.strictEqual(await page.evaluate(() => S.vault.header.kdf.alg), 'Argon2id+HKDF', 'new vaults use Argon2id');
   step('create vault with spaces in passphrase, hint, Secret Key ' + sk1.slice(0, 8) + '…');
 
   // note with folder, tags, sensitive field, attachment
@@ -222,6 +223,22 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   await page.setViewportSize({ width: 1200, height: 800 });
   await page.click('#nav >> text=All notes'); await page.click('#new-note'); await page.fill('#ed-title', 'Passport renewal'); await page.fill('#ed-body', '- [ ] photos\n- [ ] form'); await page.fill('#ed-folder', 'Travel'); await saved();
   await shot('9-desktop');
+
+  // a vault made with the older PBKDF2 protection still opens and can be upgraded in place
+  await page.click('#lock'); await page.waitForSelector('#new-vault');
+  const oldId = await page.evaluate(async () => { VN.setArgon2(null); const r = await VN.createVault('Old style', 'older vault passphrase words here'); r.vault.hint = '';
+    const id = VN.uuid(); await Store.putVault(r.vault); await Store.put({ id, vaultId: r.vault.id, type: 'note', ref: '', ...(await VN.sealJSON(r.session, id, 'note', { id, title: 'Kept through upgrade', body: '', folder: '', tags: [], fields: [], atts: [], created: 1, updated: 1, trashedAt: null })) });
+    return r.vault.header.kdf.alg + '|' + r.vault.id; });
+  assert(oldId.startsWith('PBKDF2-SHA512+HKDF|'));
+  await page.reload(); await page.waitForSelector('#new-vault'); const oid = oldId.split('|')[1];
+  await page.click('[data-open="' + oid + '"]'); await page.fill('#ul-pass', 'older vault passphrase words here'); await page.click('#ul-go'); await page.waitForSelector('#list .item');
+  await page.click('#settings'); assert((await page.textContent('#set-about')).includes('PBKDF2')); await page.click('#set-kdf'); await page.click('#warn-ok');
+  await page.fill('#ask-pass', 'older vault passphrase words here'); await page.click('.modal button[type=submit]');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Upgraded to Argon2id'));
+  await page.click('#lock'); await page.click('[data-open="' + oid + '"]'); await page.fill('#ul-pass', 'older vault passphrase words here'); await page.click('#ul-go'); await page.waitForSelector('#list .item');
+  assert.strictEqual(await page.textContent('#list .item .t'), 'Kept through upgrade');
+  await page.click('#settings'); assert((await page.textContent('#set-about')).includes('Argon2id (64 MiB, 3 passes)')); assert.strictEqual(await page.locator('#set-kdf').count(), 0);
+  step('PBKDF2 vault opens, upgrades to Argon2id in place, reopens with the same passphrase and notes');
 
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
   console.log('ALL E2E CHECKS PASSED');
