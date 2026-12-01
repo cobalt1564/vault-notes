@@ -85,6 +85,46 @@ const sha = b => crypto.createHash('sha256').update(b).digest('hex');
   assert.strictEqual(await Tools.joinShares([five[4], five[1], five[2]].join('\n')), pre); assert(await page.evaluate(() => !!S.session), 'the vault stays open');
   step('a secret splits into pieces that rejoin only with enough of them; a vault\'s Secret Key can be sent straight to the splitter');
 
+  // ---- photo detail remover ----
+  const pdir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'vnp-'));
+  require('child_process').execFileSync('python3', ['-c', `
+import sys, os
+from PIL import Image
+d = sys.argv[1]; im = Image.radial_gradient('L').resize((300, 180)).convert('RGB')
+ex = Image.Exif(); ex[0x010F] = 'Apple'; ex[0x0110] = 'iPhone 15 Pro'; ex[0x0112] = 6; ex[0x013B] = 'SECRETNAME'
+gps = ex.get_ifd(0x8825); gps[1] = 'N'; gps[2] = (51.0, 30.0, 26.0)
+im.save(os.path.join(d, 'holiday.jpg'), exif=ex); im.save(os.path.join(d, 'plain.png')); im.save(os.path.join(d, 'anim.gif'))
+open(os.path.join(d, 'notes.txt'), 'w').write('not a picture')`, pdir]);
+  await page.click('#tab-tools'); if (await page.locator('#tool-back').count()) await page.click('#tool-back'); await page.click('#open-photos');
+  await page.setInputFiles('#ph-add', ['holiday.jpg', 'plain.png', 'anim.gif', 'notes.txt'].map(f => path.join(pdir, f)));
+  await page.waitForFunction(() => T.ph.items.length === 4 && !T.ph.busy);
+  const item = async i => page.textContent('#ph-item-' + i);
+  let t0 = await item(0); assert(t0.includes('location') && t0.includes('camera model (Apple iPhone 15 Pro)') && t0.includes('holiday-clean.jpg') && t0.includes('right way round'), t0);
+  assert((await item(1)).includes('already clean')); assert((await item(2)).includes('redrawn') && (await item(2)).includes('anim-clean.jpg')); assert((await item(3)).includes('could not be read as a picture'));
+  const outs = await page.evaluate(async () => Promise.all(T.ph.items.filter(i => i.blob).map(async i => ({ name: i.out, type: i.blob.type, bytes: Array.from(new Uint8Array(await i.blob.arrayBuffer())) }))));
+  const jb = Buffer.from(outs[0].bytes); assert(!jb.includes('SECRETNAME') && !jb.includes('iPhone') && jb.length < fs.statSync(path.join(pdir, 'holiday.jpg')).size);
+  assert(Buffer.from(outs[1].bytes).equals(fs.readFileSync(path.join(pdir, 'plain.png')))); assert.strictEqual(outs[2].type, 'image/jpeg'); assert(Buffer.from(outs[2].bytes).subarray(0, 2).equals(Buffer.from([0xff, 0xd8])));
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#ph-save-0')]); assert.strictEqual(dl.suggestedFilename(), 'holiday-clean.jpg');
+  assert(await page.locator('#ph-saveall').count()); await fits(); await page.click('#ph-clear'); assert.strictEqual(await page.locator('#ph-item-0').count(), 0);
+  step('photos lose their location, camera and author details with the picture untouched; other formats are redrawn; non-pictures are refused');
+
+  // ---- text by QR code, no network ----
+  await page.click('#tab-send'); const QT = 'Wi-Fi: café guest ✓\npassword: correct horse 42';
+  await page.fill('#t-text', QT); await page.click('#t-qr'); await page.waitForSelector('#qr-show');
+  const png = Buffer.from((await page.$eval('#qr-show', c => c.toDataURL('image/png'))).split(',')[1], 'base64'); const qf = path.join(pdir, 'code.png'); fs.writeFileSync(qf, png);
+  await fits(); await page.click('#qr-done');
+  // a second, separate browser profile reads it from the picture alone
+  const page2 = await (await browser.newContext({ viewport: { width: 420, height: 900 } })).newPage(); page2.on('pageerror', e => errors.push(String(e)));
+  await page2.goto('http://localhost:' + server.address().port + '/'); await page2.click('#tab-send'); await page2.click('#t-scan'); await page2.waitForSelector('#qr-pick');
+  await page2.waitForFunction(() => document.querySelector('#qr-msg').textContent.includes('camera cannot be used'));
+  await page2.setInputFiles('#qr-file', path.join(pdir, 'plain.png')); await page2.waitForFunction(() => document.querySelector('#toast').textContent.includes('No QR code was found'));
+  await page2.setInputFiles('#qr-file', qf); await page2.waitForSelector('#t-out'); assert.strictEqual(await page2.inputValue('#t-out'), QT); assert((await page2.textContent('#t-card')).includes('Scanned text'));
+  await page2.close();
+  await page.fill('#t-text', 'x'.repeat(1201)); await page.click('#t-qr'); await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('too long for one QR code'));
+  assert.strictEqual(await page.locator('#qr-show').count(), 0);
+  await page.fill('#t-text', 'y'.repeat(1200)); await page.click('#t-qr'); await page.waitForSelector('#qr-show'); await page.click('#qr-done'); await page.fill('#t-text', '');
+  step('short text crosses between two separate browsers as a QR code, accents and symbols intact; over-long text is refused');
+
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
   console.log('ALL TOOLS CHECKS PASSED');
   await browser.close(); server.close();

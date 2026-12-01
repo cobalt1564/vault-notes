@@ -1273,6 +1273,114 @@ const Tools = (() => {
   return { pick, passphrase, verdict, normHex, splitSecret, joinShares, _gf: { mul, div, splitBytes, joinBytes } };
 })();
 
+// Removes hidden details from photos without re-compressing them: the picture data is copied byte for byte
+// and only the descriptive blocks around it are dropped. Handles JPEG, PNG and WebP.
+const ImgClean = (() => {
+  const str = (b, o, n) => String.fromCharCode(...b.subarray(o, o + n));
+  const cat = parts => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length; } return out; };
+  const kind = b => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 ? 'jpeg' : b.length > 8 && str(b, 1, 3) === 'PNG' && b[0] === 0x89 ? 'png' : b.length > 12 && str(b, 0, 4) === 'RIFF' && str(b, 8, 4) === 'WEBP' ? 'webp' : null;
+
+  // reads the few EXIF facts worth reporting, and the rotation flag that must be kept so the photo stays upright
+  function readExif(t) {            // t: the TIFF block inside an Exif segment
+    const info = { orientation: 0, gps: false, camera: '', date: false };
+    try {
+      const le = str(t, 0, 2) === 'II'; if (!le && str(t, 0, 2) !== 'MM') return info;
+      const dv = new DataView(t.buffer, t.byteOffset, t.byteLength), u16 = o => dv.getUint16(o, le), u32 = o => dv.getUint32(o, le);
+      const ascii = (o, n) => { let s = ''; for (let i = o; i < Math.min(o + n, t.length) && t[i]; i++) s += String.fromCharCode(t[i]); return s.replace(/[^\x20-\x7e]/g, '').trim(); };
+      const ifd = u32(4), count = u16(ifd); let make = '', model = '';
+      for (let i = 0; i < Math.min(count, 200); i++) {
+        const e = ifd + 2 + i * 12, tag = u16(e), n = u32(e + 4), val = n > 4 ? u32(e + 8) : e + 8;
+        if (tag === 0x0112) info.orientation = u16(e + 8);
+        else if (tag === 0x8825) info.gps = true;
+        else if (tag === 0x010f) make = ascii(val, n);
+        else if (tag === 0x0110) model = ascii(val, n);
+        else if (tag === 0x0132 || tag === 0x8769) info.date = true;
+      }
+      info.camera = (model.toLowerCase().startsWith(make.toLowerCase()) ? model : (make + ' ' + model)).trim().slice(0, 60);
+    } catch (e) {}
+    return info;
+  }
+  const orientationSegment = o => new Uint8Array([0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 0x2a, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, o, 0, 0, 0, 0, 0, 0]);
+
+  function jpeg(b) {
+    const out = [b.subarray(0, 2)], found = new Set(); let o = 2, exif = null, removed = 0, hold = [];
+    while (o + 4 <= b.length) {
+      if (b[o] !== 0xff) throw new Error('not a readable JPEG');
+      const m = b[o + 1];
+      if (m === 0xff) { o++; continue; }                       // padding
+      if (m === 0xda) break;                                    // start of the picture data
+      const len = (b[o + 2] << 8) | b[o + 3], seg = b.subarray(o, o + 2 + len), id = str(b, o + 4, Math.min(12, len));
+      let keep = true;
+      if (m === 0xe1) { keep = false; if (id.startsWith('Exif')) { exif = readExif(b.subarray(o + 10, o + 2 + len)); found.add('camera and capture details'); } else found.add('editing history'); }
+      else if (m === 0xed) { keep = false; found.add('caption and keyword data'); }
+      else if (m === 0xfe) { keep = false; found.add('a text comment'); }
+      else if (m === 0xe2) { keep = id.startsWith('ICC_PROFILE'); if (!keep) found.add('extra embedded images'); }
+      else if (m >= 0xe3 && m <= 0xef && m !== 0xee) { keep = false; found.add('app-specific data'); }
+      if (keep) hold.push(seg); else removed += seg.length;
+      o += 2 + len;
+    }
+    if (o + 4 > b.length) throw new Error('not a readable JPEG');
+    // walk the picture data to its true end, so anything stuck on afterwards (a second image, a video clip) is dropped
+    let p = o;
+    for (;;) {
+      if (p + 1 >= b.length) { p = b.length; break; }
+      if (b[p] !== 0xff) { p++; continue; }
+      const m = b[p + 1];
+      if (m === 0x00 || m === 0xff || (m >= 0xd0 && m <= 0xd7)) { p += m === 0xff ? 1 : 2; continue; }
+      if (m === 0xd9) { p += 2; break; }
+      p += 2 + ((b[p + 2] << 8) | b[p + 3]);                    // another table or scan header
+    }
+    if (p < b.length) { removed += b.length - p; found.add('data attached after the picture (' + Math.round((b.length - p) / 1024) + ' KB)'); }
+    if (exif) { if (exif.gps) found.add('location'); if (exif.camera) found.add('camera model (' + exif.camera + ')'); if (exif.date) found.add('date and time taken'); }
+    if (exif && exif.orientation >= 2 && exif.orientation <= 8) { const seg = orientationSegment(exif.orientation); out.push(seg); removed -= seg.length; }
+    out.push(...hold, b.subarray(o, p));
+    return { out: cat(out), found: [...found], removed, keptRotation: !!(exif && exif.orientation >= 2 && exif.orientation <= 8) };
+  }
+  function png(b) {
+    const out = [b.subarray(0, 8)], found = new Set(); let o = 8, removed = 0, ended = false;
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    while (o + 12 <= b.length) {
+      const len = dv.getUint32(o), type = str(b, o + 4, 4), end = o + 12 + len;
+      if (end > b.length) throw new Error('not a readable PNG');
+      if (['tEXt', 'zTXt', 'iTXt'].includes(type)) { found.add('text notes (such as software, author or description)'); removed += end - o; }
+      else if (type === 'eXIf') { found.add('camera and capture details'); const e = readExif(b.subarray(o + 8, o + 8 + len)); if (e.gps) found.add('location'); removed += end - o; }
+      else if (type === 'tIME') { found.add('date last changed'); removed += end - o; }
+      else out.push(b.subarray(o, end));
+      o = end;
+      if (type === 'IEND') { ended = true; break; }
+    }
+    if (!ended) throw new Error('not a readable PNG');
+    if (o < b.length) { removed += b.length - o; found.add('data attached after the picture (' + Math.round((b.length - o) / 1024) + ' KB)'); }
+    return { out: cat(out), found: [...found], removed, keptRotation: false };
+  }
+  function webp(b) {
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), chunks = [], found = new Set(); let o = 12, removed = 0;
+    const end = Math.min(b.length, 8 + dv.getUint32(4, true));
+    while (o + 8 <= end) {
+      const id = str(b, o, 4), len = dv.getUint32(o + 4, true), next = o + 8 + len + (len & 1);
+      if (o + 8 + len > b.length) throw new Error('not a readable WebP');
+      if (id === 'EXIF') { found.add('camera and capture details'); const off = str(b, o + 8, 4) === 'Exif' ? 6 : 0; if (readExif(b.subarray(o + 8 + off, o + 8 + len)).gps) found.add('location'); removed += next - o; }
+      else if (id === 'XMP ') { found.add('editing history'); removed += next - o; }
+      else {
+        let c = b.subarray(o, Math.min(next, b.length));
+        if (id === 'VP8X') { c = c.slice(); c[8] &= ~0x0c; }    // clear the "has EXIF" and "has XMP" flags
+        chunks.push(c);
+      }
+      o = next;
+    }
+    if (end < b.length) { removed += b.length - end; found.add('data attached after the picture'); }
+    const body = cat(chunks), head = new Uint8Array(12); head.set(b.subarray(0, 12)); new DataView(head.buffer).setUint32(4, 4 + body.length, true);
+    return { out: cat([head, body]), found: [...found], removed, keptRotation: false };
+  }
+  // Returns { type, out, found: [descriptions], removed: bytes, keptRotation } or null when the format is not one handled here.
+  function strip(bytes) {
+    const t = kind(bytes); if (!t) return null;
+    const r = t === 'jpeg' ? jpeg(bytes) : t === 'png' ? png(bytes) : webp(bytes);
+    return { type: t, ...r };
+  }
+  return { strip, kind };
+})();
+
 </script>
 <script>
 /* Argon2id: hash-wasm 4.12.0 (MIT), bundled so nothing is fetched at run time */
@@ -1287,7 +1395,7 @@ const Tools = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.12.0';
+const APP_VERSION = '0.13.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -2423,7 +2531,7 @@ async function addFromDropbox() {
 
 // ---------- Files tab: encrypt, open and send files. Never touches vault keys or vault storage. ----------
 const F = { picked: [], link: null, busy: false, offer: null, inc: null, out: null, result: null, status: '', done: 0, total: 0, chain: Promise.resolve(), draft: '', texts: [], textOut: null, at: 'files', unseen: false };
-const T = { tool: null, pg: { n: 6, sep: ' ', capital: false, digit: false, out: null }, fp: { items: [], expect: '' }, ks: { secret: '', n: 3, k: 2, pieces: null, set: '', join: '', result: null } };
+const T = { tool: null, pg: { n: 6, sep: ' ', capital: false, digit: false, out: null }, fp: { items: [], expect: '' }, ph: { items: [], busy: false }, ks: { secret: '', n: 3, k: 2, pieces: null, set: '', join: '', result: null } };
 const FRAME = 16384, WINDOW = 8 << 20;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const defer = () => { const d = {}; d.promise = new Promise((res, rej) => { d.resolve = res; d.reject = rej; }); d.promise.catch(() => {}); return d; };
@@ -2809,15 +2917,17 @@ function viewSend() {
       F.texts.length ? h('div', { class: 'stack', id: 't-received', style: 'gap:.5rem' }, h('h3', { text: 'Received from the other device' }),
         F.texts.map((t, i) => h('div', { class: 'stack', style: 'gap:.3rem' }, h('textarea', { class: 't-in', readonly: true, rows: Math.min(6, t.text.split('\n').length + 1), 'aria-label': 'Received text', value: t.text }),
           h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(t.text) }, 'Copy'), h('button', { class: 'btn small', onclick: () => { F.texts.splice(i, 1); renderFiles(); } }, 'Dismiss'), h('span', { class: 'small muted', text: fmtDate(t.at) }))))) : null,
-      F.textOut ? h('div', { class: 'stack', style: 'gap:.3rem' }, h('h3', { text: F.textOut.kind === 'block' ? 'Encrypted block, safe to paste anywhere' : 'Decrypted text' }),
+      F.textOut ? h('div', { class: 'stack', style: 'gap:.3rem' }, h('h3', { text: F.textOut.kind === 'block' ? 'Encrypted block, safe to paste anywhere' : F.textOut.kind === 'qr' ? 'Scanned text' : 'Decrypted text' }),
         h('textarea', { id: 't-out', class: F.textOut.kind === 'block' ? 'mono small' : '', readonly: true, rows: 6, 'aria-label': 'Result', value: F.textOut.text }),
         h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(F.textOut.text) }, 'Copy'), h('button', { class: 'btn small', id: 't-clear', onclick: () => { F.textOut = null; renderFiles(); } }, 'Clear'))) : null,
       h('textarea', { id: 't-text', rows: 4, placeholder: 'Type or paste text, or paste an encrypted block to decrypt it', 'aria-label': 'Text to send, encrypt or decrypt', value: F.draft, oninput: e => { F.draft = e.target.value; } }),
       h('div', { class: 'row' },
         F.link ? h('button', { class: 'btn primary', id: 't-send', onclick: sendText }, 'Send to the connected device') : null,
         h('button', { class: 'btn' + (F.link ? '' : ' primary'), id: 't-enc', onclick: encryptText }, 'Encrypt as a text block'),
-        h('button', { class: 'btn', id: 't-dec', onclick: decryptText }, 'Decrypt a block')),
-      h('p', { class: 'small muted', text: 'A text block can be pasted into an email or chat and opened with its passphrase on any device. Text here is never stored.' })));
+        h('button', { class: 'btn', id: 't-dec', onclick: decryptText }, 'Decrypt a block'),
+        h('button', { class: 'btn', id: 't-qr', onclick: showTextQR }, 'Show as a QR code'),
+        h('button', { class: 'btn', id: 't-scan', onclick: scanTextQR }, 'Scan a QR code')),
+      h('p', { class: 'small muted', text: 'A text block can be pasted into an email or chat and opened with its passphrase on any device. A QR code moves short text between two devices with no network at all. Text here is never stored.' })));
 }
 
 // ---------- Tools tab ----------
@@ -2864,6 +2974,45 @@ function toolFingerprint() {
     want && want.length !== 64 ? h('p', { class: 'small warn', text: 'A SHA-256 fingerprint has 64 characters; that one has ' + want.length + '.' }) : null,
     h('p', { class: 'small muted', text: 'The fingerprint shown is SHA-256, the kind most download pages publish. Files are read on this device only.' }));
 }
+const cleanName = (name, ext) => { const m = name.match(/^(.*?)(\.[^.]*)?$/); return (m[1] || 'photo') + '-clean' + (ext || m[2] || ''); };
+async function cleanPhotos(files) {
+  const st = T.ph; st.busy = true;
+  for (const f of files) {
+    const it = { name: f.name, size: f.size }; st.items.push(it); renderTools();
+    try {
+      if (f.size > 300 * 1048576) throw new Error('This file is too large to clean here.');
+      let r = null; try { r = ImgClean.strip(new Uint8Array(await f.arrayBuffer())); } catch (e) {}
+      if (r) { it.blob = new Blob([r.out], { type: 'image/' + r.type }); it.found = r.found; it.rot = r.keptRotation; it.out = cleanName(f.name); it.mode = 'exact'; }
+      else {
+        // a format that cannot be trimmed safely: draw the picture afresh, which carries nothing over but the pixels
+        let bmp; try { bmp = await createImageBitmap(f); } catch (e) { throw new Error('This file could not be read as a picture.'); }
+        const cv = document.createElement('canvas'); cv.width = bmp.width; cv.height = bmp.height; const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(bmp, 0, 0); if (bmp.close) bmp.close();
+        it.blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.92)); if (!it.blob) throw new Error('This picture is too large to redraw here.');
+        it.out = cleanName(f.name, '.jpg'); it.mode = 'redrawn'; it.found = [];
+      }
+    } catch (e) { it.err = (e && e.message) || 'This file could not be read as a picture.'; }
+    renderTools();
+  }
+  st.busy = false; renderTools();
+}
+function toolPhotos() {
+  const st = T.ph, done = st.items.filter(i => i.blob);
+  const input = h('input', { type: 'file', id: 'ph-add', accept: 'image/*', multiple: true, hidden: true, onchange: e => { const fs = [...e.target.files]; e.target.value = ''; cleanPhotos(fs); } });
+  return h('div', { class: 'stack' },
+    h('p', { class: 'muted', text: 'Photos carry hidden details: often where and when they were taken, and on which phone or camera. This makes a copy without them. Your original is not changed.' }),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', disabled: st.busy, onclick: () => input.click() }, 'Choose photos'),
+      done.length > 1 ? h('button', { class: 'btn', id: 'ph-saveall', onclick: () => saveAllAsZip(done.map(i => ({ path: i.out, blob: i.blob }))) }, 'Save all as one zip') : null,
+      st.items.length && !st.busy ? h('button', { class: 'btn', id: 'ph-clear', onclick: () => { st.items = []; renderTools(); } }, 'Clear') : null), input,
+    st.items.map((it, i) => h('div', { class: 'stack', id: 'ph-item-' + i, style: 'gap:.25rem;border-top:1px solid var(--line);padding-top:.6rem' },
+      h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { style: 'overflow-wrap:anywhere', text: it.name }), h('span', { class: 'small muted', text: fmtSize(it.size) })),
+      it.err ? h('p', { class: 'bad', text: it.err }) : !it.blob ? h('p', { class: 'small muted', text: 'Working…' })
+        : [it.mode === 'redrawn' ? h('p', { class: 'warn', text: 'This type of picture cannot be trimmed exactly, so it was redrawn and saved as a JPEG. All hidden details are gone; the quality is very slightly lower, and any animation is lost.' })
+            : it.found.length ? h('div', {}, h('p', { class: 'good', text: 'Removed:' }), h('ul', { class: 'small', style: 'margin:.2rem 0 0 1.1rem' }, it.found.map(f => h('li', { text: f }))))
+            : h('p', { class: 'good', text: 'No hidden details were found. This picture was already clean.' }),
+          it.mode === 'exact' ? h('p', { class: 'small muted', text: 'The picture itself is untouched, with no loss of quality.' + (it.rot ? ' The "which way up" setting was kept so it still displays the right way round.' : '') }) : null,
+          h('div', { class: 'row' }, h('button', { class: 'btn small', id: 'ph-save-' + i, onclick: () => saveFile(it.out, it.blob) }, 'Save the clean copy'), h('span', { class: 'small muted', text: it.out + ', ' + fmtSize(it.blob.size) }))])),
+    h('p', { class: 'small muted', text: 'This removes what is hidden inside the file. It cannot hide what is visible in the picture itself, such as a street sign or a face. JPEG, PNG and WebP are trimmed exactly; other types are redrawn.' }));
+}
 function pieceSheet(piece, i, st) {
   return ['VAULT NOTES: ONE PIECE OF A SPLIT SECRET', '========================================', '', 'This is piece ' + (i + 1) + ' of ' + st.pieces.length + '. Any ' + st.kUsed + ' of the pieces rebuild the secret.',
     'On its own this piece reveals nothing about the secret.', '', 'Set code: ' + st.set + '   (every piece of the same secret carries this code)', '', piece, '',
@@ -2904,6 +3053,7 @@ const TOOLS = [
   { id: 'passphrase', title: 'Passphrase generator', blurb: 'Random-word passphrases, with a measure of how strong each one is.', view: toolPassphrase },
   { id: 'fingerprint', title: 'File fingerprint checker', blurb: 'Confirm a download is genuine, or that two files are identical.', view: toolFingerprint },
   { id: 'split', title: 'Split a secret into pieces', blurb: 'Share a Secret Key or passphrase among several people or places, so that only some of them together can rebuild it.', view: toolSplit },
+  { id: 'photos', title: 'Photo detail remover', blurb: 'Take the hidden location, date and camera details out of photos before you share them.', view: toolPhotos },
 ];
 function viewTools() {
   const tool = TOOLS.find(t => t.id === T.tool);
@@ -2915,6 +3065,7 @@ function viewTools() {
 
 // ---------- device-to-device sync ----------
 function drawQR(canvas, text) {
+  qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
   const qr = qrcode(0, 'L'); qr.addData(text, 'Byte'); qr.make();
   const n = qr.getModuleCount(), m = 4, s = Math.max(3, Math.floor(460 / (n + 2 * m)));
   canvas.width = canvas.height = (n + 2 * m) * s;
@@ -2923,6 +3074,53 @@ function drawQR(canvas, text) {
   for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) g.fillRect((c + m) * s, (r + m) * s, s, s);
 }
 function decodeQR(img) { const fn = (typeof jsQR === 'function') ? jsQR : jsQR.default; const r = fn(img.data, img.width, img.height); return r ? r.data : null; }
+// ---- text across the room with no network at all: one device shows a QR code, the other scans it ----
+const QR_MAX = 1200;
+function showTextQR() {
+  const text = F.draft; if (!text.trim()) return toast('Type or paste some text first.');
+  const size = new TextEncoder().encode(text).length;
+  if (size > QR_MAX) return toast('That is too long for one QR code (about ' + QR_MAX + ' characters fit; this is ' + size + '). Connect the devices and send it as text instead.');
+  return modal('Scan this on the other device', close => {
+    const cv = h('canvas', { id: 'qr-show', role: 'img', 'aria-label': 'The text as a QR code', style: 'width:min(100%,460px);height:auto;justify-self:center;border-radius:8px;image-rendering:pixelated' });
+    drawQR(cv, text);
+    return h('div', { class: 'stack' }, cv,
+      h('p', { class: 'small muted', text: 'On the other device use "Scan a QR code" in this tab, or any phone camera. Nothing is sent over a network. Anyone who can see this screen can scan it too, and the code holds the text exactly as typed, so encrypt it first if that matters.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn primary', type: 'button', id: 'qr-done', onclick: () => close() }, 'Done')));
+  });
+}
+function scanTextQR() {
+  let stop = () => {};
+  return modal('Scan a QR code', close => {
+    const got = text => { stop(); F.textOut = { kind: 'qr', text }; close(); renderFiles(); toast('Scanned.'); };
+    const video = h('video', { id: 'qr-video', playsinline: true, muted: true, hidden: true, style: 'width:100%;border-radius:8px;background:#000' });
+    const msg = h('p', { class: 'muted', id: 'qr-msg', text: 'Starting the camera…' });
+    const file = h('input', { type: 'file', id: 'qr-file', accept: 'image/*', hidden: true, onchange: async e => {
+      const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+      try {
+        const bmp = await createImageBitmap(f), sc = Math.min(1, 1600 / Math.max(bmp.width, bmp.height)), cv = document.createElement('canvas');
+        cv.width = Math.round(bmp.width * sc); cv.height = Math.round(bmp.height * sc); const g = cv.getContext('2d'); g.drawImage(bmp, 0, 0, cv.width, cv.height);
+        const r = decodeQR(g.getImageData(0, 0, cv.width, cv.height)); if (r == null || r === '') return toast('No QR code was found in that picture.'); got(r);
+      } catch (x) { toast('That picture could not be read.'); }
+    } });
+    (async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+        const cv = document.createElement('canvas'), g = cv.getContext('2d', { willReadFrequently: true }); let on = true, last = 0;
+        stop = () => { on = false; stream.getTracks().forEach(t => t.stop()); };
+        if (!video.isConnected) return stop();
+        video.srcObject = stream; video.hidden = false; await video.play(); msg.textContent = 'Point the camera at the code.';
+        const tick = t => {
+          if (!on) return; if (!video.isConnected) return stop();
+          if (video.videoWidth && t - last > 150) { last = t; cv.width = video.videoWidth; cv.height = video.videoHeight; g.drawImage(video, 0, 0); let r = null; try { r = decodeQR(g.getImageData(0, 0, cv.width, cv.height)); } catch (e) {} if (r) return got(r); }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      } catch (e) { msg.textContent = 'The camera cannot be used here. Choose a photo or screenshot of the code instead.'; }
+    })();
+    return h('div', { class: 'stack' }, video, msg, file,
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', id: 'qr-pick', onclick: () => file.click() }, 'Use a picture of the code'), h('button', { class: 'btn', type: 'button', id: 'qr-cancel', onclick: () => { stop(); close(); } }, 'Cancel')));
+  });
+}
 // Walks two devices through exchanging pairing codes. Resolves to an open link, or undefined if cancelled.
 function pairDialog() {
   if (!Peer.supported()) { toast('This browser cannot make direct connections to other devices.'); return Promise.resolve(undefined); }
