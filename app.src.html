@@ -152,7 +152,7 @@ details>.stack{margin-top:.7rem}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.4.1';
+const APP_VERSION = '0.4.2';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -417,7 +417,9 @@ async function lock(opts = {}) {
   $('#modal-root').replaceChildren();
   VN.closeSession(S.session); S.session = null; S.sk = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
   const pinOK = S.pin && S.vault && S.pin.vaultId === S.vault.id && S.pin.until > Date.now() && !opts.full;
+  try { S.vaults = await Store.vaults(); } catch (e) {}
   if (!pinOK) { S.pin = null; S.vault = null; }
+  else S.vault = S.vaults.find(x => x.id === S.vault.id) || S.vault;
   S.view = pinOK ? 'pin' : 'picker'; render();
   if (opts.reason) toast(opts.reason);
 }
@@ -516,7 +518,7 @@ function viewCreate() {
     vault.hint = ht;
     await Store.putVault(vault); S.vaults = await Store.vaults();
     try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
-    S.vault = vault; S.session = session; S.view = 'recovery'; render();
+    S.vault = S.vaults.find(x => x.id === vault.id) || vault; S.session = session; S.view = 'recovery'; render();
   }));
   return h('main', { class: 'screen' }, h('h1', { text: 'Create a vault' }),
     h('p', { class: 'muted', text: 'You will need this passphrase every time. It cannot be reset, so pick one you can remember or write down.' }), form);

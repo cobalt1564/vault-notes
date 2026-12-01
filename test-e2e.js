@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.4.1'));
+  assert((await page.textContent('body')).includes('v0.4.2'));
   await shot('1-picker-empty');
 
   // create: weak passphrase refused, hint containing passphrase refused
@@ -239,6 +239,26 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   assert.strictEqual(await page.textContent('#list .item .t'), 'Kept through upgrade');
   await page.click('#settings'); assert((await page.textContent('#set-about')).includes('Argon2id (64 MiB, 3 passes)')); assert.strictEqual(await page.locator('#set-kdf').count(), 0);
   step('PBKDF2 vault opens, upgrades to Argon2id in place, reopens with the same passphrase and notes');
+
+  // regression: settings changed in the same session a vault was created must survive a lock
+  await page.keyboard.press('Escape');
+  await page.click('#lock'); await page.waitForSelector('#new-vault'); await page.click('#new-vault');
+  const FP = 'fresh vault passphrase with seven words';
+  await page.fill('#cv-name', 'Fresh'); await page.fill('#cv-pass', FP); await page.fill('#cv-pass2', FP); await page.click('#cv-go');
+  await page.waitForSelector('#rc-sk'); await page.check('#rc-chk'); await page.click('#rc-go'); await page.waitForSelector('#new-note');
+  const fid = await page.evaluate(() => S.vault.id);
+  await page.click('#settings'); await page.click('#set-hint'); await page.fill('#hint-in', 'set straight after creating'); await page.click('.modal >> text=Save hint');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Hint saved'));
+  await page.click('#settings'); await page.click('#set-bio'); await page.fill('#ask-pass', FP); await page.click('.modal button[type=submit]');
+  await page.check('#bio-m-bio'); await page.click('#bio-save');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Biometric unlock is on'));
+  await page.click('#lock'); await page.waitForSelector('[data-open="' + fid + '"]');
+  assert((await page.textContent('.vault:has([data-open="' + fid + '"])')).includes('Biometrics'), 'picker shows biometric unlock for the new vault');
+  await page.click('[data-open="' + fid + '"]'); await page.waitForSelector('#ul-bio'); assert.strictEqual(await page.locator('#ul-pass').count(), 0);
+  await page.click('#ul-bio'); await page.waitForSelector('#new-note');
+  await page.click('#lock'); await page.click('[data-open="' + fid + '"]'); await page.click('#ul-usepass'); assert((await page.textContent('#ul-hint')).includes('set straight after creating'));
+  await page.fill('#ul-pass', FP); await page.click('#ul-go'); await page.waitForSelector('#new-note');
+  step('biometrics and hint set right after creating a vault are still in force after locking');
 
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
   console.log('ALL E2E CHECKS PASSED');
