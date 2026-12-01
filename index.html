@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-VmiX+9KLGu64hkj+FZr0qhGpdrbxX2EA7WcrJJ92HdM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-uihjiV/meX+u/4GBcU18vMrRA89PUF1wHb2hdUbqznI=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-gQwMVd9IqVKt4ls3im26w6AMwo/3wuKEpalpmbI2+X0=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-tt7qJWUE05m4dOA0+TbRGo05LLwUGDTn9SYRZCsdLkU=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -820,7 +820,13 @@ const Peer = (() => {
     const fail = why => { if (dead) return; dead = new Error(why); for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); for (const f of closers) { try { f(dead); } catch (e) {} } };
     ch.addEventListener('close', () => fail('The connection to the other device closed.'));
     ch.addEventListener('error', () => fail('The connection to the other device was lost.'));
-    pc.addEventListener('connectionstatechange', () => { if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) fail('The connection to the other device was lost.'); });
+    // "disconnected" is often a brief hiccup (a phone opening its photo picker, a WiFi blip) that mends itself, so give it time
+    let wobble = null;
+    pc.addEventListener('connectionstatechange', () => {
+      const st = pc.connectionState; clearTimeout(wobble);
+      if (st === 'failed' || st === 'closed') fail('The connection to the other device was lost.');
+      else if (st === 'disconnected') wobble = setTimeout(() => { if (pc.connectionState !== 'connected') fail('The connection to the other device was lost.'); }, 45000);
+    });
     ch.addEventListener('message', ev => {
       if (typeof ev.data !== 'string') { if (tap) tap(new Uint8Array(ev.data)); return; }       // raw file data
       const s = ev.data, a = s.indexOf(':'), b = s.indexOf(':', a + 1), c = s.indexOf(':', b + 1);
@@ -1555,7 +1561,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.18.0';
+const APP_VERSION = '0.18.1';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -2854,7 +2860,12 @@ async function* readFile(file) {
 const asSource = p => ({ path: p.path, size: p.file.size, mtime: p.file.lastModified || 0, stream: () => readFile(p.file) });
 function addPicked(list) {
   const have = new Set(F.picked.map(p => p.path));
-  for (const { path, file } of list) { const clean = Arc.safePath(path); if (!have.has(clean)) { have.add(clean); F.picked.push({ path: clean, file }); } }
+  for (const { path, file } of list) {
+    let clean = Arc.safePath(path);
+    // phones often hand over several photos with the same name; keep every one of them
+    if (have.has(clean) && !F.picked.some(p => p.path === clean && p.file.size === file.size && p.file.lastModified === file.lastModified)) { const m = clean.match(/^(.*?)(\.[^./]*)?$/); for (let n = 2; have.has(clean); n++) clean = m[1] + ' (' + n + ')' + (m[2] || ''); }
+    if (!have.has(clean)) { have.add(clean); F.picked.push({ path: clean, file }); }
+  }
   F.result = null; renderFiles();
 }
 // a dropped folder arrives as a tree of entries; flatten it to files with their relative paths
@@ -2997,7 +3008,7 @@ async function encryptForPerson() {
   const targets = pkTargets();
   if (!S.session) return toast('Open a vault first. The people you can encrypt for are kept in a vault, under Tools, Keys and signatures.');
   if (!targets.length) return toast('Add the person\'s public key first, under Tools, Keys and signatures.');
-  const to = await modal('Encrypt for a person', close => { const sel = h('select', { id: 'fk-to' }, targets.map(t => h('option', { value: t.id }, t.label)));
+  const to = await modal('Lock with a person\'s key', close => { const sel = h('select', { id: 'fk-to' }, targets.map(t => h('option', { value: t.id }, t.label)));
     return h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); close(sel.value); } }, h('label', {}, 'Who is it for?', sel),
       h('p', { class: 'small muted', text: 'Only that person\'s key can open the file. There is no passphrase to pass on, and you will not be able to open it yourself unless you choose Myself.' }),
       h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'fk-go' }, 'Continue'))); });
@@ -3098,7 +3109,8 @@ async function onFilesMsg(m) {
   else if (m.t === 'x-decline' && out) out.accepted.reject(new Error(m.why === 'busy' ? 'The other device is busy with another transfer.' : 'The other device declined the files.'));
   else if (m.t === 'x-ack' && out) out.acked = m.n;
   else if (m.t === 'x-ok' && out) out.finished.resolve();
-  else if (m.t === 'x-fail') { const err = new Error('The other device stopped the transfer: ' + String(m.why || 'unknown reason')); if (out) { out.accepted.reject(err); out.finished.reject(err); } else if (inc) { F.inc = null; if (inc.cur) await inc.cur.w.abort(); F.busy = false; fstatus('', 0, 0); toast(err.message); renderFiles(); } }
+  else if (m.t === 'x-fail') { const err = new Error('The other device stopped the transfer: ' + String(m.why || 'unknown reason')); if (out) { out.accepted.reject(err); out.finished.reject(err); } else if (inc) { F.inc = null; if (inc.cur) await inc.cur.w.abort(); F.busy = false; fstatus('', 0, 0); toast(err.message); renderFiles(); }
+    else if (F.offer && F.offer.id === String(m.id)) { F.offer = null; toast('The other device withdrew its files.'); renderFiles(); } }
   else if (m.t === 'x-file' && inc) {
     const meta = inc.files[m.i]; if (!meta || inc.cur) throw new Error('The other device sent something unexpected.');
     inc.cur = { path: meta.path, w: await inc.sink.file(meta), fp: Arc.fingerprint() };
@@ -3200,9 +3212,21 @@ function renderFiles() {
 }
 const head = () => h('div', { class: 'brand' }, h('h1', { text: 'Vault Notes' }), h('span', { class: 'small muted mono', text: 'v' + APP_VERSION }));
 // the list of chosen files, shared by the Files and Send tabs
+// The file choosers live outside the part of the page that gets redrawn. A phone can take a long time in its photo picker,
+// and if the screen was redrawn meanwhile (a sync finishing, a message arriving) a chooser inside it would lose the selection.
+const pickInputs = (() => {
+  let made = null;
+  return () => {
+    if (!made) {
+      const taken = (e, rel) => { const list = [...e.target.files].map(f => ({ path: (rel && f.webkitRelativePath) || f.name || 'file', file: f })); e.target.value = ''; if (!list.length) return toast('No files came back from the chooser. Try again.'); addPicked(list); toast(list.length + ' file' + (list.length > 1 ? 's' : '') + ' added.'); };
+      made = { addIn: h('input', { type: 'file', id: 'f-add', multiple: true, hidden: true, onchange: e => taken(e, false) }), dirIn: h('input', { type: 'file', id: 'f-adddir', webkitdirectory: true, hidden: true, onchange: e => taken(e, true) }) };
+      document.body.append(made.addIn, made.dirIn);
+    }
+    return made;
+  };
+})();
 function pickCard(title, actions) {
-  const addIn = h('input', { type: 'file', id: 'f-add', multiple: true, hidden: true, onchange: e => { addPicked([...e.target.files].map(f => ({ path: f.name, file: f }))); e.target.value = ''; } });
-  const dirIn = h('input', { type: 'file', id: 'f-adddir', webkitdirectory: true, hidden: true, onchange: e => { addPicked([...e.target.files].map(f => ({ path: f.webkitRelativePath || f.name, file: f }))); e.target.value = ''; } });
+  const { addIn, dirIn } = pickInputs();
   const total = F.picked.reduce((n, p) => n + p.file.size, 0);
   const drop = h('div', { class: 'drop', id: 'f-drop' },
     F.picked.length ? h('div', { class: 'flist', id: 'f-list' }, F.picked.map((p, i) => h('div', {}, h('span', { class: 'n', text: p.path }), h('span', { class: 'z', text: fmtSize(p.file.size) }),
@@ -3214,9 +3238,10 @@ function pickCard(title, actions) {
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', async e => { e.preventDefault(); drop.classList.remove('over'); if (F.busy) return; try { addPicked(await fromDrop(e.dataTransfer)); } catch (x) { toast('Those could not be read. Try the Add buttons.'); } });
-  return h('div', { class: 'card' }, h('h2', { text: title }), drop, addIn, dirIn, actions);
+  return h('div', { class: 'card' }, h('h2', { text: title }), drop, actions);
 }
-function statusCard(at) { return (F.status || F.busy) && F.at === at ? h('div', { class: 'card', id: 'f-progress' }, h('p', { id: 'f-status', 'aria-live': 'polite' }), h('progress', { id: 'f-bar', hidden: true })) : null; }
+function statusCard(at) { return (F.status || F.busy) && F.at === at ? h('div', { class: 'card', id: 'f-progress' }, h('p', { id: 'f-status', 'aria-live': 'polite' }), h('progress', { id: 'f-bar', hidden: true }),
+  at === 'send' && F.out ? h('div', { class: 'row' }, h('span', { class: 'small muted', text: 'The other device has to press Receive in its Send tab.' }), h('button', { class: 'btn small', id: 'f-cancel', onclick: () => { const err = new Error('You cancelled the transfer.'); F.out.accepted.reject(err); F.out.finished.reject(err); } }, 'Cancel')) : null) : null; }
 function resultCard(at) {
   const res = F.result; if (!res || (res.at || 'files') !== at) return null;
   return h('div', { class: 'card', id: 'f-result' }, h('p', { text: res.text }),
@@ -3230,8 +3255,9 @@ function viewFiles() {
   return h('main', { class: 'screen' }, head(), tabs('files'),
     h('p', { class: 'muted', text: 'Protect files with a passphrase so they are safe wherever they sit or travel. Nothing here is stored by the app, and your vaults are not involved.' }),
     statusCard('files'), resultCard('files'),
-    pickCard('Files to encrypt or zip', h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'f-encrypt', disabled: F.busy || !F.picked.length, onclick: encryptPicked }, 'Encrypt or zip to one file'),
-      h('button', { class: 'btn', id: 'f-forkey', disabled: F.busy || !F.picked.length, onclick: encryptForPerson }, 'Encrypt for a person'))),
+    pickCard('Files to encrypt or zip', h('div', { class: 'stack', style: 'gap:.5rem' }, h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'f-encrypt', disabled: F.busy || !F.picked.length, onclick: encryptPicked }, 'Encrypt or zip to one file'),
+      S.session && pkTargets().length ? h('button', { class: 'btn', id: 'f-forkey', disabled: F.busy || !F.picked.length, onclick: encryptForPerson }, 'Lock with a person\'s key instead') : null),
+      S.session && pkTargets().length ? h('p', { class: 'small muted', id: 'f-forkey-note', text: 'The first button locks the files with a passphrase you choose. The second locks them so that only one person can open them, using the public key they gave you (or your own). There is no passphrase to pass on. Keys are managed in Tools, under Keys and signatures.' }) : null)),
     h('div', { class: 'card' }, h('h2', { text: 'Open an encrypted file or a zip' }),
       h('p', { class: 'muted', text: 'Choose a .vnfiles file made here, a .vnpk file encrypted for your key, or any zip file, including password-protected ones.' }), openIn,
       h('div', { class: 'row' }, h('button', { class: 'btn', id: 'f-open-btn', disabled: F.busy, onclick: () => openIn.click() }, 'Choose a file to open'))));
@@ -3252,7 +3278,8 @@ function viewSend() {
       h('div', { class: 'row' }, F.link ? h('button', { class: 'btn', id: 'f-disconnect', onclick: disconnectFiles }, 'Disconnect') : h('button', { class: 'btn primary', id: 'f-connect', onclick: connectFiles }, 'Connect to a device'))),
     F.link ? pickCard('Files to send', h('div', { class: 'stack', style: 'gap:.6rem' },
       h('label', { class: 'check', for: 'f-sealed' }, h('input', { type: 'checkbox', id: 'f-sealed' }), 'Keep encrypted on arrival (you choose a passphrase; nothing readable is written on the other device)'),
-      h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'f-send', disabled: F.busy || !F.picked.length, onclick: sendPicked }, 'Send to the connected device')))) : null,
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'f-send', disabled: F.busy || !F.picked.length, onclick: sendPicked }, 'Send to the connected device'),
+        F.busy || !F.picked.length ? h('span', { class: 'small muted', id: 'f-why', text: F.busy ? 'A transfer is already under way; see above.' : 'Add files or photos above first.' }) : null))) : null,
     h('div', { class: 'card', id: 't-card' }, h('h2', { text: 'Text' }),
       F.texts.length ? h('div', { class: 'stack', id: 't-received', style: 'gap:.5rem' }, h('h3', { text: 'Received from the other device' }),
         F.texts.map((t, i) => h('div', { class: 'stack', style: 'gap:.3rem' }, h('textarea', { class: 't-in', readonly: true, rows: Math.min(6, t.text.split('\n').length + 1), 'aria-label': 'Received text', value: t.text }),
@@ -3428,7 +3455,7 @@ function toolKeys() {
     h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => fileIn.click() }, st.file ? 'Choose a different file' : 'Choose a file'), st.file ? h('span', { class: 'small', id: 'pk-fname', style: 'overflow-wrap:anywhere', text: st.file.name + ', ' + fmtSize(st.file.size) }) : null),
     st.file ? [h('textarea', { id: 'pk-sig', class: 'mono small', rows: 3, placeholder: 'To check the file: paste its signature here (starts with VNSIG1), or choose the .vnsig file', 'aria-label': 'Signature to check', value: st.sig, oninput: e => { st.sig = e.target.value; } }),
       h('div', { class: 'row' }, open ? h('button', { class: 'btn', id: 'pk-signfile', onclick: () => pkAct('signfile') }, 'Sign this file') : null, h('button', { class: 'btn', onclick: () => sigIn.click() }, 'Choose the .vnsig file'), h('button', { class: 'btn', id: 'pk-verifyfile', onclick: () => pkAct('verifyfile') }, 'Check the signature'))] : null,
-    h('p', { class: 'small muted', text: 'To encrypt files for a person, use "Encrypt for a person" in the Files tab. Signing does not hide anything; it proves who it came from and that it was not changed.' }));
+    h('p', { class: 'small muted', text: 'To encrypt files for a person, open this vault, add the person under People above, and a "Lock with a person\'s key" button appears in the Files tab. Signing does not hide anything; it proves who it came from and that it was not changed.' }));
 }
 const cleanName = (name, ext) => { const m = name.match(/^(.*?)(\.[^.]*)?$/); return (m[1] || 'photo') + '-clean' + (ext || m[2] || ''); };
 async function cleanPhotos(files) {
@@ -3594,7 +3621,9 @@ function pairDialog() {
       try { drawQR(cv, code); } catch (e) { cv.hidden = true; }
       return h('div', { class: 'stack', style: 'gap:.4rem' }, cv,
         h('textarea', { id: 'pair-code', class: 'mono small', readonly: true, rows: 3, 'aria-label': 'Pairing code as text', value: code }),
-        h('div', {}, h('button', { class: 'btn small', type: 'button', onclick: () => copyText(code, 'Code copied') }, 'Copy code')));
+        h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => copyText(code, 'Code copied') }, 'Copy code'),
+          navigator.share ? h('button', { class: 'btn small', type: 'button', id: 'pair-share', onclick: () => { navigator.share({ text: code }).catch(() => {}); } }, 'Send code another way') : null),
+        h('p', { class: 'small muted', text: 'No camera? Copy the code and send it to yourself by any message or email app, then paste it on the other device. The four safety words shown after connecting confirm nobody altered it on the way.' }));
     };
     const reader = (label, onCode) => {
       const input = h('textarea', { id: 'pair-in', class: 'mono small', rows: 3, placeholder: 'Or paste the code here', 'aria-label': label });

@@ -40,7 +40,13 @@ const Peer = (() => {
     const fail = why => { if (dead) return; dead = new Error(why); for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); for (const f of closers) { try { f(dead); } catch (e) {} } };
     ch.addEventListener('close', () => fail('The connection to the other device closed.'));
     ch.addEventListener('error', () => fail('The connection to the other device was lost.'));
-    pc.addEventListener('connectionstatechange', () => { if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) fail('The connection to the other device was lost.'); });
+    // "disconnected" is often a brief hiccup (a phone opening its photo picker, a WiFi blip) that mends itself, so give it time
+    let wobble = null;
+    pc.addEventListener('connectionstatechange', () => {
+      const st = pc.connectionState; clearTimeout(wobble);
+      if (st === 'failed' || st === 'closed') fail('The connection to the other device was lost.');
+      else if (st === 'disconnected') wobble = setTimeout(() => { if (pc.connectionState !== 'connected') fail('The connection to the other device was lost.'); }, 45000);
+    });
     ch.addEventListener('message', ev => {
       if (typeof ev.data !== 'string') { if (tap) tap(new Uint8Array(ev.data)); return; }       // raw file data
       const s = ev.data, a = s.indexOf(':'), b = s.indexOf(':', a + 1), c = s.indexOf(':', b + 1);

@@ -128,6 +128,16 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
     const w1 = await from.page.textContent('#f-check-words'), w2 = await to.page.textContent('#f-check-words'); assert.strictEqual(w1, w2, 'both devices show the same safety words'); assert.strictEqual(w1.split(' ').length, 4); (pair.seen = pair.seen || new Set()).add(w1);
   };
   await A.wipe('dest'); await pair(A, B);
+  // the file choosers survive the screen being redrawn while a (slow, phone) picker is open, and the Send button says why it is off
+  assert(await A.page.isDisabled('#f-send')); assert((await A.page.textContent('#f-why')).includes('Add files or photos'));
+  assert(await A.page.evaluate(() => { const a = document.querySelector('#f-add'), d = document.querySelector('#f-adddir'); renderFiles(); render(); renderFiles(); return a === document.querySelector('#f-add') && d === document.querySelector('#f-adddir') && a.isConnected && document.querySelectorAll('#f-add').length === 1; }), 'one chooser, kept across redraws');
+  // phones hand over photos that share a name: both are kept
+  await A.page.setInputFiles('#f-add', [{ name: 'image.jpg', mimeType: 'image/jpeg', buffer: bytes(3000, 21) }, { name: 'image.jpg', mimeType: 'image/jpeg', buffer: bytes(4000, 22) }]);
+  assert.deepStrictEqual(await A.page.$$eval('#f-list .n', n => n.map(x => x.textContent)), ['image.jpg', 'image (2).jpg']); assert(await A.page.isEnabled('#f-send')); assert.strictEqual(await A.page.locator('#f-why').count(), 0);
+  // a send the other side never answers can be cancelled, and both sides return to normal
+  await A.page.click('#f-send'); await B.page.waitForSelector('#f-accept'); assert(await A.page.isDisabled('#f-send'));
+  await A.page.click('#f-cancel'); await A.toast('You cancelled the transfer'); await B.page.waitForFunction(() => !document.querySelector('#f-offer')); assert(await A.page.isEnabled('#f-send'));
+  await A.page.evaluate(() => { F.picked = []; renderFiles(); });
   await A.page.setInputFiles('#f-adddir', path.join(tmp, 'Tax 2026')); await A.page.setInputFiles('#f-add', [F2]);
   await A.page.click('#f-send'); await B.page.waitForSelector('#f-accept');
   assert((await B.page.textContent('#f-offer')).includes('3 files')); assert.deepStrictEqual(await B.disk('dest'), {}, 'nothing is written before the receiver accepts');

@@ -4,7 +4,15 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.18.0.
+**Release status:** the live web app is at 0.18.1.
+
+## 0.18.1 (1 Dec 2026) Send fixes
+- **Fixed:** on a phone, files or photos chosen for sending could be lost if the screen redrew while the photo picker was open, leaving the Send button greyed out. The file choosers now sit outside the redrawn area.
+- Several photos with the same name (common from a phone) are all kept instead of only the first.
+- A brief connection wobble no longer drops the link; it is given 45 seconds to recover. Previously a phone opening its save or photo screen right after a transfer could drop the link on one end.
+- While waiting for the other device to accept, the sender sees what is needed and can cancel. A greyed-out Send button says why.
+- Pairing codes can be sent through any message or email app with "Send code another way"; the safety words confirm the code was not altered.
+- Files tab: "Encrypt for a person" is now "Lock with a person's key instead", appears only when a vault with keys is open, and is explained beside the passphrase option.
 
 ## 0.18.0 (1 Dec 2026) Re-key a vault
 - Settings has "Re-key (move to a fresh vault)". It makes a new vault with a new underlying key, a new Secret Key and a new passphrase, and copies every note, file, saved version and the personal key into it, encrypted afresh.

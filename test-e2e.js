@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.18.0'));
+  assert((await page.textContent('body')).includes('v0.18.1'));
   await shot('1-picker-empty');
 
   // create: weak passphrase refused, hint containing passphrase refused

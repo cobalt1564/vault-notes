@@ -34,7 +34,7 @@ const fs = require('fs'), path = require('path'), http = require('http');
 
   // ---- without a vault: no key, but the tool explains itself ----
   await A.tool(); assert(await A.page.isVisible('#pk-locked')); assert.strictEqual(await A.page.locator('#pk-create').count(), 0); assert.strictEqual(await A.page.locator('#pk-enc').count(), 0); await A.fits();
-  await A.page.click('#tab-files'); await A.page.setInputFiles('#f-add', { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('x') }); await A.page.click('#f-forkey'); await A.toast('Open a vault first'); await A.page.evaluate(() => { F.picked = []; });
+  await A.page.click('#tab-files'); await A.page.setInputFiles('#f-add', { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('x') }); assert.strictEqual(await A.page.locator('#f-forkey').count(), 0, 'the key option is not shown until a vault with keys is open'); await A.page.evaluate(() => { F.picked = []; renderFiles(); });
   step('with no vault open the key tools are not offered and say why');
 
   // ---- each creates a key; they swap public keys ----
