@@ -137,7 +137,11 @@ details>.stack{margin-top:.7rem}
   .meta{grid-template-columns:1fr}
 }
 @media (max-width:520px){.vault{grid-template-columns:1fr}.vault>.row{justify-content:flex-end}}
-.tabs{display:flex;gap:.25rem;border-bottom:1px solid var(--line)}
+.tabs{display:flex;gap:.1rem;border-bottom:1px solid var(--line);overflow-x:auto}
+.tool{all:unset;box-sizing:border-box;display:grid;gap:.2rem;width:100%;cursor:pointer}
+.tool:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:8px}
+.hex{font:500 .85rem/1.4 var(--mono);overflow-wrap:anywhere}
+.pgout{font:600 1.25rem/1.5 var(--mono);background:var(--sunk);border:1px dashed var(--line);border-radius:8px;padding:.8rem;overflow-wrap:anywhere}
 .tab{background:none;border:0;border-bottom:3px solid transparent;padding:.5rem .9rem;cursor:pointer;color:var(--muted);font-weight:600;margin-bottom:-1px}
 .tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
 .drop{border:2px dashed var(--line);border-radius:10px;padding:1rem;display:grid;gap:.6rem;justify-items:start}
@@ -159,7 +163,8 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 /* Bundled libraries. QR codes for pairing: qrcode-generator 1.4.4 (MIT, Kazuhiko Arase) and jsQR 1.4.0 (Apache-2.0, Cosmo Wolfe).
-   Zip files: zip.js 2.8.61 (BSD-3-Clause, Copyright (c) 2023 Gildas Lormeau; full licence text in the project's vendor folder). */
+   Zip files: zip.js 2.8.61 (BSD-3-Clause, Copyright (c) 2023 Gildas Lormeau; full licence text in the project's vendor folder).
+   File fingerprints: hash-wasm 4.12.0 SHA-256 (MIT). Passphrase words: EFF Large Wordlist (Electronic Frontier Foundation, CC BY 3.0 US). */
 /*__QR__*/
 </script>
 <script>
@@ -171,7 +176,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.10.0';
+const APP_VERSION = '0.11.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -188,7 +193,7 @@ function h(tag, attrs, ...kids) {
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
     else e.setAttribute(k, v === true ? '' : v);
   }
-  for (const c of kids.flat()) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(String(c))); }
+  for (const c of kids.flat(Infinity)) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(String(c))); }
   return e;
 }
 let toastT;
@@ -477,7 +482,7 @@ async function lock(opts = {}) {
   try { S.vaults = await Store.vaults(); } catch (e) {}
   if (!pinOK) { S.pin = null; S.vault = null; }
   else S.vault = S.vaults.find(x => x.id === S.vault.id) || S.vault;
-  if (S.view !== 'files') S.view = pinOK ? 'pin' : 'picker';
+  if (!['files', 'send', 'tools'].includes(S.view)) S.view = pinOK ? 'pin' : 'picker';
   render();
   if (opts.reason) toast(opts.reason);
 }
@@ -510,7 +515,7 @@ async function importPackage(file) {
 // ---------- screens ----------
 function render() {
   const app = $('#app');
-  const views = { picker: viewPicker, create: viewCreate, recovery: viewRecovery, unlock: viewUnlock, pin: viewPin, app: viewApp, files: viewFiles };
+  const views = { picker: viewPicker, create: viewCreate, recovery: viewRecovery, unlock: viewUnlock, pin: viewPin, app: viewApp, files: viewFiles, send: viewSend, tools: viewTools };
   app.replaceChildren(views[S.view]());
   if (S.view === 'app') { renderNav(); renderList(); renderEditor(); showSync(); showBackup(); }
 }
@@ -539,8 +544,7 @@ function viewPicker() {
         h('button', { class: 'btn primary', 'data-open': v.id, onclick: () => { S.vault = v; S.view = (S.pin && S.pin.vaultId === v.id && S.pin.until > Date.now()) ? 'pin' : 'unlock'; render(); } }, 'Open')));
   });
   return h('main', { class: 'screen' },
-    h('div', { class: 'brand' }, h('h1', { text: 'Vault Notes' }), h('span', { class: 'small muted mono', text: 'v' + APP_VERSION })),
-    tabs('notes'),
+    head(), tabs('notes'),
     h('p', { class: 'muted', text: 'Notes and files are encrypted on this device before they are stored. Nothing is sent anywhere unless you switch on sync.' }),
     !S.durable && h('div', { class: 'notice', text: 'This browser is not letting the app store data, so anything you create here disappears when the page closes. Export a package before you leave.' }),
     cards.length ? cards : h('div', { class: 'card' }, h('h2', { text: 'No vaults on this device yet' }),
@@ -566,6 +570,12 @@ function viewCreate() {
   const form = h('form', { class: 'card' },
     h('label', {}, 'Vault name (visible before unlocking)', name),
     h('label', {}, 'Passphrase (spaces are allowed and count)', p1), h('div', { class: 'meter' }, bar), hint,
+    h('div', { class: 'stack', style: 'gap:.4rem' }, h('div', {}, h('button', { class: 'btn small', type: 'button', id: 'cv-suggest', onclick: () => {
+      const g = Tools.passphrase(WORDS, 6); p1.value = p2.value = g.text; p1.dispatchEvent(new Event('input'));
+      const box = $('#cv-suggested'); box.hidden = false; box.textContent = g.text;
+    } }, 'Suggest a strong one')),
+      h('div', { class: 'pgout', id: 'cv-suggested', hidden: true }),
+      h('p', { class: 'small muted', text: 'A suggested passphrase is filled into both boxes and shown here so you can write it down before continuing.' })),
     h('label', {}, 'Passphrase again', p2),
     h('label', {}, 'Hint (optional)', hintIn),
     h('p', { class: 'small muted', text: 'The hint is shown on the unlock screen and is not encrypted. Anyone using this device can read it, so make it a reminder only you understand.' }),
@@ -679,7 +689,7 @@ function viewApp() {
       h('button', { class: 'btn primary', id: 'new-note', onclick: newNote }, 'New note'),
       h('button', { class: 'btn small', id: 'sync-btn', hidden: true, title: 'Sync now', onclick: () => syncNow(true) }, 'Sync'),
       h('button', { class: 'btn small danger', id: 'backup-btn', hidden: true, onclick: resumeBackup }, 'Resume backup'),
-      h('button', { class: 'btn small', id: 'to-files', title: 'Encrypt or send files. The vault stays open.', onclick: async () => { await saveCurrent(); S.view = 'files'; render(); } }, 'Files'),
+      h('button', { class: 'btn small', id: 'to-files', title: 'Files, sending and tools. The vault stays open.', onclick: async () => { await saveCurrent(); S.view = 'files'; render(); } }, 'Files & tools'),
       h('button', { class: 'btn', id: 'settings', onclick: openSettings }, 'Settings'),
       h('button', { class: 'btn', id: 'lock', onclick: () => lock() }, 'Lock')),
     h('div', { class: 'panes' }, h('nav', { class: 'nav', id: 'nav', 'aria-label': 'Folders and tags' }), h('div', { class: 'list', id: 'list' }), h('section', { class: 'editor', id: 'editor' })));
@@ -1296,17 +1306,22 @@ async function addFromDropbox() {
 }
 
 // ---------- Files tab: encrypt, open and send files. Never touches vault keys or vault storage. ----------
-const F = { picked: [], link: null, busy: false, offer: null, inc: null, out: null, result: null, status: '', done: 0, total: 0, chain: Promise.resolve(), draft: '', texts: [], textOut: null };
+const F = { picked: [], link: null, busy: false, offer: null, inc: null, out: null, result: null, status: '', done: 0, total: 0, chain: Promise.resolve(), draft: '', texts: [], textOut: null, at: 'files', unseen: false };
+const T = { tool: null, pg: { n: 6, sep: ' ', capital: false, digit: false, out: null }, fp: { items: [], expect: '' } };
 const FRAME = 16384, WINDOW = 8 << 20;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const defer = () => { const d = {}; d.promise = new Promise((res, rej) => { d.resolve = res; d.reject = rej; }); d.promise.catch(() => {}); return d; };
 const canPick = () => window.self === window.top;
 function tabs(active) {
-  const tab = (id, label, on, go) => h('button', { class: 'tab', role: 'tab', id: 'tab-' + id, 'aria-selected': String(on), onclick: go }, label);
+  const tab = (id, label, go) => h('button', { class: 'tab', role: 'tab', id: 'tab-' + id, 'aria-selected': String(active === id), onclick: go }, label);
+  const waiting = active !== 'send' && (F.offer || F.unseen);
   return h('div', { class: 'tabs', role: 'tablist' },
-    tab('notes', 'Notes', active === 'notes', () => { S.view = S.session ? 'app' : 'picker'; render(); }),
-    tab('files', 'Files', active === 'files', () => { S.view = 'files'; render(); }));
+    tab('notes', 'Notes', () => { S.view = S.session ? 'app' : 'picker'; render(); }),
+    tab('files', 'Files', () => { S.view = 'files'; render(); }),
+    tab('send', waiting ? 'Send \u2022' : 'Send', () => { S.view = 'send'; render(); }),
+    tab('tools', 'Tools', () => { S.view = 'tools'; T.tool = null; render(); }));
 }
+const onSend = () => S.view === 'send';
 async function* readFile(file) {
   const r = file.stream().getReader();
   try { for (;;) { const { value, done } = await r.read(); if (done) return; yield value; } } finally { try { r.releaseLock(); } catch (e) {} }
@@ -1411,7 +1426,7 @@ async function encryptPicked() {
   let out; try { out = await fileOut(name); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a save dialog here.'); }
   const total = F.picked.reduce((n, p) => n + p.file.size, 0); let done = 0;
   const verb = plainZip ? 'Zipping…' : 'Encrypting…', tick = n => { done += n; fstatus(verb, done, total); };
-  F.busy = true; F.result = null; renderFiles(); fstatus(verb, 0, total);
+  F.busy = true; F.at = 'files'; F.result = null; renderFiles(); fstatus(verb, 0, total);
   try {
     if (isZip) await Zips.make(F.picked.map(asSource), out, { pass: r.pass, hide: r.format === 'zip-hide', compress: r.compress, onProgress: tick });
     else for await (const piece of Arc.seal(F.picked.map(asSource), r.pass, { compress: r.compress, onProgress: tick })) await out.write(piece);
@@ -1433,7 +1448,7 @@ async function openZipFile(file) {
   } else if (!(await confirmBox('Extract "' + file.name + '"?', info.count + ' file' + (info.count > 1 ? 's' : '') + ', ' + fmtSize(info.size) + ' once extracted. This zip is not encrypted.', 'Extract'))) return;
   let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
   const total = info.wrapped ? 0 : info.size; let done = 0;
-  F.busy = true; F.result = null; renderFiles(); fstatus('Extracting…', 0, total);
+  F.busy = true; F.at = 'files'; F.result = null; renderFiles(); fstatus('Extracting…', 0, total);
   try {
     const names = await Zips.extract(info, pass, sink, { onProgress: n => { done += n; fstatus('Extracting…', done, total); } });
     F.result = { text: 'Extracted ' + names.length + ' file' + (names.length === 1 ? '' : 's') + ' to ' + sink.where + '.', files: names, kept: sink.kept };
@@ -1458,7 +1473,7 @@ async function openArchive(file) {
   if (String.fromCharCode(...head) !== 'VNFILES1') return toast('That is neither a Vault Notes encrypted file nor a zip file.');
   const pass = await askPassphrase('Open "' + file.name + '"', 'Enter the passphrase this file was encrypted with.'); if (pass == null) return;
   let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
-  let done = 0; F.busy = true; F.result = null; renderFiles(); fstatus('Decrypting…', 0, file.size);
+  let done = 0; F.busy = true; F.at = 'files'; F.result = null; renderFiles(); fstatus('Decrypting…', 0, file.size);
   try {
     const names = await Arc.open(readFile(file), pass, sink, { onProgress: n => { done += n; fstatus('Decrypting…', done, file.size); } });
     F.result = { text: 'Decrypted ' + names.length + ' file' + (names.length === 1 ? '' : 's') + ' to ' + sink.where + '.', files: names, kept: sink.kept };
@@ -1480,7 +1495,7 @@ async function connectFiles() {
     const err = new Error('The connection to the other device closed.');
     if (F.out) { F.out.accepted.reject(err); F.out.finished.reject(err); }
     if (F.inc) failIncoming(err);
-    if (S.view === 'files') renderFiles();
+    renderFiles();
   });
   link.send({ t: 'x-hello', proto: 1 }).catch(() => {});
   renderFiles(); toast('Connected. Either device can now send files to the other.');
@@ -1490,7 +1505,7 @@ async function failIncoming(e) {
   const inc = F.inc; F.inc = null;
   if (inc && inc.cur) { try { await inc.cur.w.abort(); } catch (x) {} }
   if (inc && F.link) F.link.send({ t: 'x-fail', id: inc.id, why: (e && e.message) || 'failed' }).catch(() => {});
-  F.busy = false; fstatus('', 0, 0); toast((e && e.message) || 'Receiving did not finish.'); if (S.view === 'files') renderFiles();
+  F.busy = false; fstatus('', 0, 0); toast((e && e.message) || 'Receiving did not finish.'); renderFiles();
 }
 async function onFilesMsg(m) {
   const link = F.link; if (!link) return;
@@ -1501,12 +1516,12 @@ async function onFilesMsg(m) {
     fstatus('Receiving…', inc.got, inc.total); return;
   }
   const out = F.out && F.out.id === m.id ? F.out : null, inc = F.inc && F.inc.id === m.id ? F.inc : null;
-  if (m.t === 'hello') return toast('The other device is trying to sync a vault. Ask it to open the Files tab instead.');
+  if (m.t === 'hello') return toast('The other device is trying to sync a vault. Ask it to open the Send tab instead.');
   if (m.t === 'x-text') {
     if (typeof m.text !== 'string' || m.text.length > 1000000) return;
     F.texts.unshift({ text: m.text, at: Date.now() }); F.texts.length = Math.min(F.texts.length, 20);
     link.send({ t: 'x-text-ok', n: m.n }).catch(() => {});
-    if (S.view === 'files') renderFiles(); else toast('Text arrived from the other device. Open the Files tab.');
+    if (onSend()) renderFiles(); else { F.unseen = true; renderFiles(); toast('Text arrived from the other device. Open the Send tab.'); }
     return;
   }
   if (m.t === 'x-text-ok') { if (F.textAck) F.textAck.resolve(); return; }
@@ -1514,7 +1529,7 @@ async function onFilesMsg(m) {
     if (F.busy || F.inc || F.offer) return link.send({ t: 'x-decline', id: m.id, why: 'busy' });
     if (!Array.isArray(m.files) || !m.files.length || m.files.length > 50000) return link.send({ t: 'x-decline', id: m.id, why: 'bad' });
     F.offer = { id: String(m.id), sealed: !!m.sealed, total: m.total > 0 ? m.total : 0, files: m.files.map(f => ({ path: Arc.safePath(f.path), size: f.size > 0 ? f.size : 0 })) };
-    F.result = null; if (S.view === 'files') renderFiles(); else toast('Another device wants to send you files. Open the Files tab.');
+    if (F.result && F.result.at === 'send') F.result = null; renderFiles(); if (!onSend()) toast('Another device wants to send you files. Open the Send tab.');
   }
   else if (m.t === 'x-accept' && out) out.accepted.resolve();
   else if (m.t === 'x-decline' && out) out.accepted.reject(new Error(m.why === 'busy' ? 'The other device is busy with another transfer.' : 'The other device declined the files.'));
@@ -1533,15 +1548,15 @@ async function onFilesMsg(m) {
   else if (m.t === 'x-done' && inc) {
     await link.send({ t: 'x-ok', id: inc.id });
     F.inc = null; F.busy = false; fstatus('', 0, 0);
-    F.result = { text: 'Received ' + inc.names.length + ' file' + (inc.names.length === 1 ? '' : 's') + ' into ' + inc.sink.where + '.' + (inc.sealed ? ' It is still encrypted: open it below with the passphrase the sender chose.' : ''), files: inc.names, kept: inc.sink.kept };
-    if (S.view === 'files') renderFiles(); else toast('Files received. Open the Files tab.');
+    F.result = { at: 'send', text: 'Received ' + inc.names.length + ' file' + (inc.names.length === 1 ? '' : 's') + ' into ' + inc.sink.where + '.' + (inc.sealed ? ' It is still encrypted: open it below with the passphrase the sender chose.' : ''), files: inc.names, kept: inc.sink.kept };
+    renderFiles(); if (!onSend()) { F.unseen = true; toast('Files received. Open the Send tab.'); }
   }
 }
 async function acceptOffer() {
   const o = F.offer, link = F.link; if (!o || !link) return;
   let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
   if (F.offer !== o || !F.link) return;
-  F.offer = null; F.busy = true; F.inc = { ...o, sink, got: 0, acked: 0, names: [], cur: null };
+  F.offer = null; F.busy = true; F.at = 'send'; F.inc = { ...o, sink, got: 0, acked: 0, names: [], cur: null };
   renderFiles(); fstatus('Receiving…', 0, o.total);
   await link.send({ t: 'x-accept', id: o.id });
 }
@@ -1556,7 +1571,7 @@ async function sendPicked() {
     const inner = sources; sources = [{ path: 'files-' + new Date().toISOString().slice(0, 10) + '.vnfiles', size: 0, stream: () => Arc.seal(inner, r.pass, { compress: r.compress }) }]; total = 0;
   }
   const out = F.out = { id: VN.uuid().slice(0, 8), accepted: defer(), finished: defer(), sent: 0, acked: 0 };
-  F.busy = true; F.result = null; renderFiles(); fstatus('Waiting for the other device to accept…', 0, 0);
+  F.busy = true; F.at = 'send'; F.result = null; renderFiles(); fstatus('Waiting for the other device to accept…', 0, 0);
   try {
     await link.send({ t: 'x-offer', id: out.id, sealed, total, files: sources.map(x => ({ path: x.path, size: x.size })) });
     await out.accepted.promise;
@@ -1575,12 +1590,12 @@ async function sendPicked() {
     await link.send({ t: 'x-done', id: out.id });
     fstatus('Waiting for the other device to confirm…', out.sent, total);
     await out.finished.promise;
-    F.result = { text: 'Sent ' + count + ' file' + (count > 1 ? 's' : '') + (sealed ? ', encrypted,' : '') + ' and the other device confirmed ' + (sealed ? 'it' : 'each one') + ' arrived intact.' }; F.picked = [];
+    F.result = { at: 'send', text: 'Sent ' + count + ' file' + (count > 1 ? 's' : '') + (sealed ? ', encrypted,' : '') + ' and the other device confirmed ' + (sealed ? 'it' : 'each one') + ' arrived intact.' }; F.picked = [];
   } catch (e) {
     if (link.open) link.send({ t: 'x-fail', id: out.id, why: (e && e.message) || 'failed' }).catch(() => {});
     toast((e && e.message) || 'Sending did not finish.');
   }
-  F.out = null; F.busy = false; fstatus('', 0, 0); if (S.view === 'files') renderFiles();
+  F.out = null; F.busy = false; fstatus('', 0, 0); renderFiles();
 }
 // ---- text: straight to the paired device, or as an encrypted block to paste anywhere ----
 const ARMOR = ['-----VAULT NOTES ENCRYPTED TEXT-----', '-----END VAULT NOTES ENCRYPTED TEXT-----'];
@@ -1615,11 +1630,16 @@ async function decryptText() {
     F.textOut = { kind: 'plain', text: await new Blob(got).text() }; F.draft = ''; renderFiles();
   } catch (e) { toast((e && e.message) === 'This is not a Vault Notes encrypted file.' ? 'That block is damaged or incomplete.' : (e && e.message) || 'The text could not be decrypted.'); }
 }
-function renderFiles() { if (S.view === 'files') { const a = $('#app'); const y = a.querySelector('main') ? document.scrollingElement.scrollTop : 0; a.replaceChildren(viewFiles()); document.scrollingElement.scrollTop = y; fstatus(F.status); } }
-function viewFiles() {
+function renderFiles() {
+  if (!['files', 'send'].includes(S.view)) { const t = $('#tab-send'); if (t) t.textContent = (F.offer || F.unseen) ? 'Send •' : 'Send'; return; }
+  const a = $('#app'), y = document.scrollingElement.scrollTop;
+  a.replaceChildren(S.view === 'send' ? viewSend() : viewFiles()); document.scrollingElement.scrollTop = y; fstatus(F.status);
+}
+const head = () => h('div', { class: 'brand' }, h('h1', { text: 'Vault Notes' }), h('span', { class: 'small muted mono', text: 'v' + APP_VERSION }));
+// the list of chosen files, shared by the Files and Send tabs
+function pickCard(title, actions) {
   const addIn = h('input', { type: 'file', id: 'f-add', multiple: true, hidden: true, onchange: e => { addPicked([...e.target.files].map(f => ({ path: f.name, file: f }))); e.target.value = ''; } });
   const dirIn = h('input', { type: 'file', id: 'f-adddir', webkitdirectory: true, hidden: true, onchange: e => { addPicked([...e.target.files].map(f => ({ path: f.webkitRelativePath || f.name, file: f }))); e.target.value = ''; } });
-  const openIn = h('input', { type: 'file', id: 'f-open', accept: '.vnfiles,.zip,application/zip', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) openArchive(f); } });
   const total = F.picked.reduce((n, p) => n + p.file.size, 0);
   const drop = h('div', { class: 'drop', id: 'f-drop' },
     F.picked.length ? h('div', { class: 'flist', id: 'f-list' }, F.picked.map((p, i) => h('div', {}, h('span', { class: 'n', text: p.path }), h('span', { class: 'z', text: fmtSize(p.file.size) }),
@@ -1631,30 +1651,44 @@ function viewFiles() {
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', async e => { e.preventDefault(); drop.classList.remove('over'); if (F.busy) return; try { addPicked(await fromDrop(e.dataTransfer)); } catch (x) { toast('Those could not be read. Try the Add buttons.'); } });
-  const o = F.offer, res = F.result;
-  return h('main', { class: 'screen' },
-    h('div', { class: 'brand' }, h('h1', { text: 'Vault Notes' }), h('span', { class: 'small muted mono', text: 'v' + APP_VERSION })),
-    tabs('files'),
-    h('p', { class: 'muted', text: 'Encrypt files to move them safely, or send them straight to another device. Nothing here is stored by the app, and your vaults are not involved.' }),
+  return h('div', { class: 'card' }, h('h2', { text: title }), drop, addIn, dirIn, actions);
+}
+function statusCard(at) { return (F.status || F.busy) && F.at === at ? h('div', { class: 'card', id: 'f-progress' }, h('p', { id: 'f-status', 'aria-live': 'polite' }), h('progress', { id: 'f-bar', hidden: true })) : null; }
+function resultCard(at) {
+  const res = F.result; if (!res || (res.at || 'files') !== at) return null;
+  return h('div', { class: 'card', id: 'f-result' }, h('p', { text: res.text }),
+    res.kept && res.kept.length ? h('div', { class: 'flist' }, res.kept.map((k, i) => h('div', {}, h('span', { class: 'n', text: k.path }), h('span', { class: 'z', text: fmtSize(k.blob.size) }),
+      h('button', { class: 'btn small', id: 'f-save-' + i, onclick: () => saveFile(k.path.split('/').pop(), k.blob) }, 'Save')))) : null,
+    res.kept && res.kept.length > 1 ? h('div', {}, h('button', { class: 'btn small', id: 'f-saveall', onclick: () => saveAllAsZip(res.kept) }, 'Save all as one zip')) : null,
+    res.files && !res.kept ? h('details', {}, h('summary', { text: 'Show the file names' }), h('div', { class: 'flist' }, res.files.slice(0, 500).map(n => h('div', {}, h('span', { class: 'n', text: n }), h('span'), h('span'))))) : null);
+}
+function viewFiles() {
+  const openIn = h('input', { type: 'file', id: 'f-open', accept: '.vnfiles,.zip,application/zip', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) openArchive(f); } });
+  return h('main', { class: 'screen' }, head(), tabs('files'),
+    h('p', { class: 'muted', text: 'Protect files with a passphrase so they are safe wherever they sit or travel. Nothing here is stored by the app, and your vaults are not involved.' }),
+    statusCard('files'), resultCard('files'),
+    pickCard('Files to encrypt or zip', h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'f-encrypt', disabled: F.busy || !F.picked.length, onclick: encryptPicked }, 'Encrypt or zip to one file'))),
+    h('div', { class: 'card' }, h('h2', { text: 'Open an encrypted file or a zip' }),
+      h('p', { class: 'muted', text: 'Choose a .vnfiles file made here, or any zip file, including password-protected ones.' }), openIn,
+      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'f-open-btn', disabled: F.busy, onclick: () => openIn.click() }, 'Choose a file to open'))));
+}
+function viewSend() {
+  F.unseen = false;
+  const o = F.offer, canDir = canPick() && !!window.showDirectoryPicker;
+  return h('main', { class: 'screen' }, head(), tabs('send'),
+    h('p', { class: 'muted', text: 'Move files and text between your devices right now. Everything goes straight from one device to the other and is stored nowhere in between.' }),
     o && h('div', { class: 'card', id: 'f-offer' }, h('h2', { text: 'Another device wants to send you ' + (o.sealed ? 'an encrypted file' : o.files.length + ' file' + (o.files.length > 1 ? 's' : '')) }),
       h('div', { class: 'flist' }, o.files.slice(0, 200).map(f => h('div', {}, h('span', { class: 'n', text: f.path }), h('span', { class: 'z', text: f.size ? fmtSize(f.size) : '' }), h('span')))),
-      h('p', { class: 'small muted', text: (o.total ? fmtSize(o.total) + ' in total. ' : '') + (canPick() && window.showDirectoryPicker ? 'Files with the same names in the folder you choose are replaced.' : 'This browser holds the files in memory until you save them, so very large files may not fit.') }),
-      h('div', { class: 'row end' }, h('button', { class: 'btn', id: 'f-decline', onclick: declineOffer }, 'Decline'), h('button', { class: 'btn primary', id: 'f-accept', onclick: acceptOffer }, canPick() && window.showDirectoryPicker ? 'Choose where to save' : 'Receive'))),
-    (F.status || F.busy) && h('div', { class: 'card', id: 'f-progress' }, h('p', { id: 'f-status', 'aria-live': 'polite' }), h('progress', { id: 'f-bar', hidden: true })),
-    res && h('div', { class: 'card', id: 'f-result' }, h('p', { text: res.text }),
-      res.kept && res.kept.length ? h('div', { class: 'flist' }, res.kept.map((k, i) => h('div', {}, h('span', { class: 'n', text: k.path }), h('span', { class: 'z', text: fmtSize(k.blob.size) }),
-        h('button', { class: 'btn small', id: 'f-save-' + i, onclick: () => saveFile(k.path.split('/').pop(), k.blob) }, 'Save')))) : null,
-      res.kept && res.kept.length > 1 ? h('div', {}, h('button', { class: 'btn small', id: 'f-saveall', onclick: () => saveAllAsZip(res.kept) }, 'Save all as one zip')) : null,
-      res.files && !res.kept ? h('details', {}, h('summary', { text: 'Show the file names' }), h('div', { class: 'flist' }, res.files.slice(0, 500).map(n => h('div', {}, h('span', { class: 'n', text: n }), h('span'), h('span'))))) : null),
-    h('div', { class: 'card' }, h('h2', { text: 'Files to encrypt or send' }), drop, addIn, dirIn,
-      h('div', { class: 'row' },
-        h('button', { class: 'btn primary', id: 'f-encrypt', disabled: F.busy || !F.picked.length, onclick: encryptPicked }, 'Encrypt or zip to one file'),
-        F.link ? h('button', { class: 'btn primary', id: 'f-send', disabled: F.busy || !F.picked.length, onclick: sendPicked }, 'Send to the connected device') : null),
-      F.link ? h('label', { class: 'check', for: 'f-sealed' }, h('input', { type: 'checkbox', id: 'f-sealed' }), 'Keep encrypted on arrival (you choose a passphrase; nothing readable is written on the other device)') : null),
-    h('div', { class: 'card' }, h('h2', { text: 'Send directly to another device' }),
-      F.link ? h('p', { id: 'f-linked', class: 'good', text: 'Connected. Files go straight between the two devices, encrypted on the way, and are stored nowhere in between.' })
-             : h('p', { class: 'muted', text: 'Both devices open this tab on the same network and pair with a code. Files then go straight from one to the other.' }),
-      h('div', { class: 'row' }, F.link ? h('button', { class: 'btn', id: 'f-disconnect', onclick: disconnectFiles }, 'Disconnect') : h('button', { class: 'btn', id: 'f-connect', onclick: connectFiles }, 'Connect to a device'))),
+      h('p', { class: 'small muted', text: (o.total ? fmtSize(o.total) + ' in total. ' : '') + (canDir ? 'Files with the same names in the folder you choose are replaced.' : 'This browser holds the files in memory until you save them, so very large files may not fit.') }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', id: 'f-decline', onclick: declineOffer }, 'Decline'), h('button', { class: 'btn primary', id: 'f-accept', onclick: acceptOffer }, canDir ? 'Choose where to save' : 'Receive'))),
+    statusCard('send'), resultCard('send'),
+    h('div', { class: 'card' }, h('h2', { text: 'Connection' }),
+      F.link ? h('p', { id: 'f-linked', class: 'good', text: 'Connected to another device. Either one can send to the other.' })
+             : h('p', { class: 'muted', text: 'Open this tab on both devices, on the same network, and pair them with a code.' }),
+      h('div', { class: 'row' }, F.link ? h('button', { class: 'btn', id: 'f-disconnect', onclick: disconnectFiles }, 'Disconnect') : h('button', { class: 'btn primary', id: 'f-connect', onclick: connectFiles }, 'Connect to a device'))),
+    F.link ? pickCard('Files to send', h('div', { class: 'stack', style: 'gap:.6rem' },
+      h('label', { class: 'check', for: 'f-sealed' }, h('input', { type: 'checkbox', id: 'f-sealed' }), 'Keep encrypted on arrival (you choose a passphrase; nothing readable is written on the other device)'),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'f-send', disabled: F.busy || !F.picked.length, onclick: sendPicked }, 'Send to the connected device')))) : null,
     h('div', { class: 'card', id: 't-card' }, h('h2', { text: 'Text' }),
       F.texts.length ? h('div', { class: 'stack', id: 't-received', style: 'gap:.5rem' }, h('h3', { text: 'Received from the other device' }),
         F.texts.map((t, i) => h('div', { class: 'stack', style: 'gap:.3rem' }, h('textarea', { class: 't-in', readonly: true, rows: Math.min(6, t.text.split('\n').length + 1), 'aria-label': 'Received text', value: t.text }),
@@ -1665,12 +1699,65 @@ function viewFiles() {
       h('textarea', { id: 't-text', rows: 4, placeholder: 'Type or paste text, or paste an encrypted block to decrypt it', 'aria-label': 'Text to send, encrypt or decrypt', value: F.draft, oninput: e => { F.draft = e.target.value; } }),
       h('div', { class: 'row' },
         F.link ? h('button', { class: 'btn primary', id: 't-send', onclick: sendText }, 'Send to the connected device') : null,
-        h('button', { class: 'btn' + (F.link ? '' : ' primary'), id: 't-enc', onclick: encryptText }, 'Encrypt as text'),
+        h('button', { class: 'btn' + (F.link ? '' : ' primary'), id: 't-enc', onclick: encryptText }, 'Encrypt as a text block'),
         h('button', { class: 'btn', id: 't-dec', onclick: decryptText }, 'Decrypt a block')),
-      h('p', { class: 'small muted', text: 'Text here is never stored. It is gone when you clear it or close the tab.' })),
-    h('div', { class: 'card' }, h('h2', { text: 'Open an encrypted file or a zip' }),
-      h('p', { class: 'muted', text: 'Choose a .vnfiles file made here, or any zip file, including password-protected ones.' }), openIn,
-      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'f-open-btn', disabled: F.busy, onclick: () => openIn.click() }, 'Choose a file to open'))));
+      h('p', { class: 'small muted', text: 'A text block can be pasted into an email or chat and opened with its passphrase on any device. Text here is never stored.' })));
+}
+
+// ---------- Tools tab ----------
+function renderTools() { if (S.view === 'tools') { const y = document.scrollingElement.scrollTop; $('#app').replaceChildren(viewTools()); document.scrollingElement.scrollTop = y; } }
+function newPass() { const g = T.pg; g.out = Tools.passphrase(WORDS, g.n, { sep: g.sep, capital: g.capital, digit: g.digit }); }
+function toolPassphrase() {
+  const g = T.pg; if (!g.out) newPass();
+  const again = () => { newPass(); renderTools(); };
+  return h('div', { class: 'stack' },
+    h('div', { class: 'pgout', id: 'pg-out', text: g.out.text }),
+    h('p', { id: 'pg-bits', class: g.out.bits < 64 ? 'warn' : 'good', text: 'About ' + Math.round(g.out.bits) + ' bits. ' + Tools.verdict(g.out.bits) }),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'pg-new', onclick: again }, 'Another one'), h('button', { class: 'btn', id: 'pg-copy', onclick: () => copyText(g.out.text, 'Passphrase copied') }, 'Copy')),
+    h('label', {}, 'Number of words: ' + g.n, h('input', { type: 'range', id: 'pg-n', min: 4, max: 10, step: 1, value: g.n, onchange: e => { g.n = +e.target.value; again(); } })),
+    h('label', {}, 'Between the words', h('select', { id: 'pg-sep', onchange: e => { g.sep = e.target.value; again(); } }, [[' ', 'A space'], ['-', 'A hyphen'], ['.', 'A full stop'], ['', 'Nothing']].map(([v, t]) => h('option', { value: v, selected: g.sep === v }, t)))),
+    h('label', { class: 'check', for: 'pg-cap' }, h('input', { type: 'checkbox', id: 'pg-cap', checked: g.capital, onchange: e => { g.capital = e.target.checked; again(); } }), 'Capital letter on each word (for sites that demand one; adds no real strength)'),
+    h('label', { class: 'check', for: 'pg-dig' }, h('input', { type: 'checkbox', id: 'pg-dig', checked: g.digit, onchange: e => { g.digit = e.target.checked; again(); } }), 'Add a two-digit number'),
+    h('p', { class: 'small muted', text: 'Words are drawn at random from a list of 7,776 made for this purpose by the Electronic Frontier Foundation. The strength comes from the number of words, not from them being obscure. Nothing is stored or sent.' }));
+}
+async function addFingerprints(files) {
+  for (const file of files) {
+    const item = { name: file.name, size: file.size, hex: '', pct: 0 }; T.fp.items.push(item); renderTools();
+    try {
+      const hs = await HWSHA.createSHA256(); hs.init(); let done = 0, shown = 0;
+      for await (const piece of readFile(file)) { hs.update(piece); done += piece.length; const pct = file.size ? Math.floor(done * 100 / file.size) : 100; if (pct >= shown + 5) { shown = item.pct = pct; renderTools(); } }
+      item.hex = hs.digest('hex'); item.pct = 100;
+    } catch (e) { item.err = 'This file could not be read.'; }
+    renderTools();
+  }
+}
+function toolFingerprint() {
+  const st = T.fp, want = Tools.normHex(st.expect);
+  const input = h('input', { type: 'file', id: 'fpz-add', multiple: true, hidden: true, onchange: e => { const fs = [...e.target.files]; e.target.value = ''; addFingerprints(fs); } });
+  const ready = st.items.filter(i => i.hex);
+  return h('div', { class: 'stack' },
+    h('p', { class: 'muted', text: 'A fingerprint is a short code worked out from a file\'s exact contents. Two files with the same fingerprint are identical; change one byte and it is completely different.' }),
+    h('div', { class: 'row' }, h('button', { class: 'btn primary', onclick: () => input.click() }, 'Choose files'), st.items.length ? h('button', { class: 'btn', id: 'fpz-clear', onclick: () => { st.items = []; st.expect = ''; renderTools(); } }, 'Clear') : null), input,
+    st.items.map((it, i) => h('div', { class: 'stack', style: 'gap:.25rem;border-top:1px solid var(--line);padding-top:.6rem' },
+      h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { style: 'overflow-wrap:anywhere', text: it.name }), h('span', { class: 'small muted', text: fmtSize(it.size) })),
+      it.err ? h('p', { class: 'bad', text: it.err }) : it.hex ? h('div', { class: 'hex', id: 'fpz-hex-' + i, text: it.hex }) : h('p', { class: 'small muted', text: 'Working… ' + it.pct + '%' }),
+      it.hex ? h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(it.hex, 'Fingerprint copied') }, 'Copy'),
+        want ? h('span', { id: 'fpz-match-' + i, class: it.hex === want ? 'good' : 'bad', text: it.hex === want ? 'Matches the expected fingerprint' : 'Does NOT match the expected fingerprint' }) : null) : null)),
+    ready.length === 2 && st.items.length === 2 ? h('p', { id: 'fpz-pair', class: ready[0].hex === ready[1].hex ? 'good' : 'warn', text: ready[0].hex === ready[1].hex ? 'These two files are identical.' : 'These two files are different.' }) : null,
+    h('label', {}, 'Expected fingerprint (optional): paste the SHA-256 value you were given', h('input', { id: 'fpz-expect', class: 'mono', value: st.expect, autocomplete: 'off', spellcheck: 'false', oninput: e => { st.expect = e.target.value; }, onchange: renderTools })),
+    want && want.length !== 64 ? h('p', { class: 'small warn', text: 'A SHA-256 fingerprint has 64 characters; that one has ' + want.length + '.' }) : null,
+    h('p', { class: 'small muted', text: 'The fingerprint shown is SHA-256, the kind most download pages publish. Files are read on this device only.' }));
+}
+const TOOLS = [
+  { id: 'passphrase', title: 'Passphrase generator', blurb: 'Random-word passphrases, with a measure of how strong each one is.', view: toolPassphrase },
+  { id: 'fingerprint', title: 'File fingerprint checker', blurb: 'Confirm a download is genuine, or that two files are identical.', view: toolFingerprint },
+];
+function viewTools() {
+  const tool = TOOLS.find(t => t.id === T.tool);
+  return h('main', { class: 'screen' }, head(), tabs('tools'),
+    tool ? h('div', { class: 'card', id: 'tool-' + tool.id }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', { text: tool.title }), h('button', { class: 'btn small', id: 'tool-back', onclick: () => { T.tool = null; renderTools(); } }, '← All tools')), tool.view())
+      : [h('p', { class: 'muted', text: 'Small utilities that run entirely on this device. None of them store or send anything.' }),
+         TOOLS.map(t => h('div', { class: 'card' }, h('button', { class: 'tool', id: 'open-' + t.id, onclick: () => { T.tool = t.id; renderTools(); } }, h('h2', { text: t.title }), h('span', { class: 'muted', text: t.blurb }))))]);
 }
 
 // ---------- device-to-device sync ----------

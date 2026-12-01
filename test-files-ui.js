@@ -22,7 +22,8 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
     const page = await ctx.newPage();
     page.on('pageerror', e => errors.push(label + ': ' + e)); page.on('console', m => { if (m.type() === 'error') errors.push(label + ': ' + m.text()); });
     await page.goto(url); await page.waitForSelector('#new-vault'); await page.click('#tab-files'); await page.waitForSelector('#f-drop');
-    const d = { page, label,
+    const d = { page, label, tab: async t => { await page.click('#tab-' + t); await page.waitForFunction(x => document.querySelector('#tab-' + x).getAttribute('aria-selected') === 'true', t); },
+      has: t => page.waitForFunction(x => (document.querySelector('#f-result')?.textContent || '').includes(x), t, { timeout: 90000 }),
       toast: t => page.waitForFunction(x => document.querySelector('#toast').textContent.includes(x), t),
       result: async () => { await page.waitForSelector('#f-result', { timeout: 90000 }); return page.textContent('#f-result'); },
       // every file under one of the stand-in folders, as { path: base64 }
@@ -46,7 +47,7 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   assert(await A.page.isDisabled('#f-encrypt'));
   await A.page.setInputFiles('#f-add', [F1, F2]); assert((await A.page.textContent('#f-count')).startsWith('2 files'));
   await A.page.click('#f-encrypt'); await A.page.fill('#fp-1', 'short'); await A.page.fill('#fp-2', 'short'); await A.page.click('#fp-go'); await A.toast('Too short');
-  await A.setPass(); assert((await A.result()).includes('Encrypted 2 files'));
+  await A.setPass(); await A.has('Encrypted 2 files');
   let saved = await A.disk('saved'); const arcName = Object.keys(saved)[0];
   assert(/^files-\d{4}-\d\d-\d\d\.vnfiles$/.test(arcName)); const arc = Buffer.from(saved[arcName], 'base64');
   for (const n of ['SECRETLINE', 'ZEBRAQUARTZ', 'letter', 'scan.bin']) assert(!arc.includes(n), 'encrypted file leaks ' + n);
@@ -57,12 +58,12 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   await A.page.fill('#ask-pass', 'wrong wrong wrong'); await A.page.click('.modal button[type=submit]'); await A.toast('Wrong passphrase');
   assert.deepStrictEqual(await A.disk('dest'), {}, 'a wrong passphrase writes nothing');
   await A.page.setInputFiles('#f-open', { name: arcName, mimeType: 'application/octet-stream', buffer: arc });
-  await A.page.fill('#ask-pass', PASS); await A.page.click('.modal button[type=submit]'); assert((await A.result()).includes('Decrypted 2 files'));
+  await A.page.fill('#ask-pass', PASS); await A.page.click('.modal button[type=submit]'); await A.has('Decrypted 2 files');
   let dest = await A.disk('dest'); assert.strictEqual(dest[F1.name], b64(text)); assert.strictEqual(dest[F2.name], b64(big));
   const cut = arc.subarray(0, arc.length - 200000);
   await A.wipe('dest'); await A.page.setInputFiles('#f-open', { name: 'cut.vnfiles', mimeType: 'application/octet-stream', buffer: cut });
   await A.page.fill('#ask-pass', PASS); await A.page.click('.modal button[type=submit]'); await A.toast('incomplete');
-  assert((await A.result()).includes('1 file was fully extracted'));
+  await A.has('1 file was fully extracted');
   dest = await A.disk('dest'); assert.deepStrictEqual(Object.keys(dest), [F1.name], 'the complete file is kept; the half-written one is removed'); assert.strictEqual(dest[F1.name], b64(text));
   step('opening needs the right passphrase, restores both files exactly, and a cut-short file leaves no half-written output');
 
@@ -73,10 +74,10 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   await A.page.setInputFiles('#f-adddir', path.join(tmp, 'Tax 2026')); await A.page.waitForSelector('#f-list');
   const listed = await A.page.$$eval('#f-list .n', e => e.map(x => x.textContent).sort());
   assert.deepStrictEqual(listed, ['Tax 2026/receipts/r1.bin', 'Tax 2026/summary.txt']);
-  await A.page.click('#f-encrypt'); await A.setPass(false); await A.result();
+  await A.page.click('#f-encrypt'); await A.setPass(false); await A.has('Encrypted 2 files');
   saved = await A.disk('saved'); const arc2 = Buffer.from(Object.values(saved)[0], 'base64');
   await A.page.setInputFiles('#f-open', { name: 'x.vnfiles', mimeType: 'application/octet-stream', buffer: arc2 });
-  await A.page.fill('#ask-pass', PASS); await A.page.click('.modal button[type=submit]'); await A.result();
+  await A.page.fill('#ask-pass', PASS); await A.page.click('.modal button[type=submit]'); await A.has('Decrypted 2 files');
   dest = await A.disk('dest'); assert.deepStrictEqual(Object.keys(dest).sort(), ['Tax 2026/receipts/r1.bin', 'Tax 2026/summary.txt']); assert.strictEqual(dest['Tax 2026/receipts/r1.bin'], b64(small));
   step('a folder is encrypted and restored with its subfolders');
 
@@ -89,15 +90,15 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   const openIt = async (z, pass) => { await A.page.setInputFiles('#f-open', { name: z.name, mimeType: 'application/zip', buffer: z.buf }); if (pass) { await A.page.fill('#ask-pass', pass); await A.page.click('.modal button[type=submit]'); } else await A.page.click('.modal .btn.primary'); };
   const bothBack = async () => { const d = await A.disk('dest'); assert.strictEqual(d[F1.name], b64(text)); assert.strictEqual(d[F2.name], b64(big)); };
   await zipTo('zip', [F1, F2], 'correct horse battery staple'); await A.toast('Zip needs a longer passphrase');
-  await A.page.fill('#fp-1', PASS); await A.page.fill('#fp-2', PASS); await A.page.click('#fp-go'); assert((await A.result()).includes('into the zip'));
+  await A.page.fill('#fp-1', PASS); await A.page.fill('#fp-2', PASS); await A.page.click('#fp-go'); await A.has('into the zip');
   let z = await savedZip(); assert(z.name.endsWith('.zip') && z.buf.subarray(0, 2).toString() === 'PK'); assert(!z.buf.includes('SECRETLINE')); assert(z.buf.includes('ZEBRAQUARTZ'), 'ordinary encrypted zip shows names');
   await openIt(z, 'wrong wrong wrong'); await A.toast('Wrong passphrase'); assert.deepStrictEqual(await A.disk('dest'), {});
-  await openIt(z, PASS); assert((await A.result()).includes('Extracted 2 files')); await bothBack();
-  await zipTo('zip-hide', [F1, F2], PASS); assert((await A.result()).includes('contents.zip'));
+  await openIt(z, PASS); await A.has('Extracted 2 files'); await bothBack();
+  await zipTo('zip-hide', [F1, F2], PASS); await A.has('contents.zip');
   z = await savedZip(); for (const n of ['SECRETLINE', 'ZEBRAQUARTZ', 'letter', 'scan.bin']) assert(!z.buf.includes(n), 'names-hidden zip leaks ' + n);
-  await openIt(z, PASS); assert((await A.result()).includes('Extracted 2 files')); await bothBack();
-  await zipTo('zip-plain', [F1, F2]); assert((await A.result()).includes('It is not encrypted'));
-  z = await savedZip(); assert(await A.page.evaluate(() => true)); await openIt(z, null); assert((await A.result()).includes('Extracted 2 files')); await bothBack();
+  await openIt(z, PASS); await A.has('Extracted 2 files'); await bothBack();
+  await zipTo('zip-plain', [F1, F2]); await A.has('It is not encrypted');
+  z = await savedZip(); assert(await A.page.evaluate(() => true)); await openIt(z, null); await A.has('Extracted 2 files'); await bothBack();
   await A.page.setInputFiles('#f-open', { name: 'holiday.jpg', mimeType: 'image/jpeg', buffer: small }); await A.toast('neither a Vault Notes encrypted file nor a zip');
   const plainZip = z.buf;
   step('zips in three forms (encrypted, encrypted with names hidden, plain) are made and opened; a weak zip passphrase is refused');
@@ -107,8 +108,8 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   await M.page.setInputFiles('#f-add', [F1]); await M.page.click('#f-encrypt');
   const [dl] = await Promise.all([M.page.waitForEvent('download'), M.setPass()]);
   assert.strictEqual(dl.suggestedFilename(), 'letter ZEBRAQUARTZ.txt.vnfiles'); const marc = fs.readFileSync(await dl.path()); assert(!marc.includes('SECRETLINE'));
-  await M.result(); await M.page.setInputFiles('#f-open', { name: 'm.vnfiles', mimeType: 'application/octet-stream', buffer: marc });
-  await M.page.fill('#ask-pass', PASS); await M.page.click('.modal button[type=submit]'); assert((await M.result()).includes('ready to save'));
+  await M.has('Encrypted 1 file'); await M.page.setInputFiles('#f-open', { name: 'm.vnfiles', mimeType: 'application/octet-stream', buffer: marc });
+  await M.page.fill('#ask-pass', PASS); await M.page.click('.modal button[type=submit]'); await M.has('ready to save');
   const [dl2] = await Promise.all([M.page.waitForEvent('download'), M.page.click('#f-save-0')]);
   assert.strictEqual(dl2.suggestedFilename(), F1.name); assert(fs.readFileSync(await dl2.path()).equals(text));
   await M.page.setInputFiles('#f-open', { name: 'both.zip', mimeType: 'application/zip', buffer: plainZip }); await M.page.click('.modal .btn.primary');
@@ -119,6 +120,7 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   // ---------- direct sending between two devices ----------
   const B = await device('B', true);
   const pair = async (from, to) => {
+    await from.tab('send'); await to.tab('send');
     await from.page.click('#f-connect'); await from.page.click('#pair-show'); await from.page.waitForSelector('#pair-code'); const code = await from.page.inputValue('#pair-code');
     await to.page.click('#f-connect'); await to.page.click('#pair-read'); await to.page.fill('#pair-in', code); await to.page.click('#pair-use'); await to.page.waitForSelector('#pair-wait');
     const reply = await to.page.inputValue('#pair-code'); await from.page.fill('#pair-in', reply); await from.page.click('#pair-use');
@@ -129,7 +131,7 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   await A.page.click('#f-send'); await B.page.waitForSelector('#f-accept');
   assert((await B.page.textContent('#f-offer')).includes('3 files')); assert.deepStrictEqual(await B.disk('dest'), {}, 'nothing is written before the receiver accepts');
   await B.page.click('#f-accept');
-  assert((await B.result()).includes('Received 3 files')); assert((await A.result()).includes('confirmed each one arrived intact'));
+  await B.has('Received 3 files'); await A.has('confirmed each one arrived intact');
   dest = await B.disk('dest');
   assert.deepStrictEqual(Object.keys(dest).sort(), ['Tax 2026/receipts/r1.bin', 'Tax 2026/summary.txt', 'scan.bin']);
   assert.strictEqual(dest['scan.bin'], b64(big)); assert.strictEqual(dest['Tax 2026/summary.txt'], b64(text)); assert.strictEqual(dest['Tax 2026/receipts/r1.bin'], b64(small));
@@ -137,8 +139,8 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
 
   // the other direction on the same connection, then a decline
   await B.wipe('dest'); await B.page.setInputFiles('#f-add', [F1]); await B.page.click('#f-send');
-  await A.page.waitForSelector('#f-accept'); await A.page.click('#f-accept'); assert((await A.result()).includes('Received 1 file'));
-  assert.strictEqual((await A.disk('dest'))[F1.name], b64(text)); await B.result();
+  await A.page.waitForSelector('#f-accept'); await A.page.click('#f-accept'); await A.has('Received 1 file');
+  assert.strictEqual((await A.disk('dest'))[F1.name], b64(text)); await B.has('Sent 1 file');
   await A.page.setInputFiles('#f-add', [F1]); await A.page.click('#f-send'); await B.page.waitForSelector('#f-decline'); await B.page.click('#f-decline');
   await A.toast('declined the files'); assert.strictEqual(await A.page.locator('#f-list .n').count(), 1, 'declined files stay selected');
   step('either device can send on the same connection; declining is reported to the sender');
@@ -146,12 +148,16 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   // keep encrypted on arrival
   await B.wipe('dest'); await A.page.check('#f-sealed'); await A.page.click('#f-send'); await A.setPass();
   await B.page.waitForSelector('#f-accept'); assert((await B.page.textContent('#f-offer')).includes('an encrypted file')); assert(!(await B.page.textContent('#f-offer')).includes('ZEBRAQUARTZ'), 'the offer does not reveal names');
-  await B.page.click('#f-accept'); assert((await B.result()).includes('still encrypted')); await A.result();
+  await B.page.click('#f-accept'); await B.has('still encrypted'); await A.has('Sent 1 file, encrypted');
   dest = await B.disk('dest'); const got = Object.keys(dest); assert(got.length === 1 && got[0].endsWith('.vnfiles'));
   const sealedArc = Buffer.from(dest[got[0]], 'base64'); assert(!sealedArc.includes('SECRETLINE') && !sealedArc.includes('ZEBRAQUARTZ'));
-  await B.wipe('dest'); await B.page.setInputFiles('#f-open', { name: got[0], mimeType: 'application/octet-stream', buffer: sealedArc });
-  await B.page.fill('#ask-pass', PASS); await B.page.click('.modal button[type=submit]'); await B.page.waitForFunction(() => document.querySelector('#f-result')?.textContent.includes('Decrypted'));
-  assert.strictEqual((await B.disk('dest'))[F1.name], b64(text));
+  await B.wipe('dest'); await B.tab('files'); await B.page.setInputFiles('#f-open', { name: got[0], mimeType: 'application/octet-stream', buffer: sealedArc });
+  await B.page.fill('#ask-pass', PASS); await B.page.click('.modal button[type=submit]'); await B.has('Decrypted');
+  assert.strictEqual((await B.disk('dest'))[F1.name], b64(text)); await B.tab('send');
+  // something arriving while on another tab is flagged on the Send tab
+  await B.tab('tools'); await A.page.fill('#t-text', 'ping'); await A.page.click('#t-send'); await A.toast('The other device has it');
+  await B.page.waitForFunction(() => document.querySelector('#tab-send').textContent.includes('\u2022')); await B.tab('send');
+  assert.strictEqual(await B.page.inputValue('#t-received textarea'), 'ping'); assert(!(await B.page.textContent('#tab-send')).includes('\u2022'));
   step('"keep encrypted" delivers one sealed file with nothing readable on the receiving disk until it is opened with the passphrase');
 
   // text over the connection, and as an encrypted block that can travel through any channel
@@ -173,9 +179,9 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
 
   // a memory-only receiver, and what happens when the connection drops
   await A.page.click('#f-disconnect'); await B.page.waitForSelector('#f-connect'); await A.page.waitForSelector('#f-connect');
-  await pair(A, M); await A.page.setInputFiles('#f-add', [F2]); await A.page.click('#f-send');
+  await M.tab('send'); await pair(A, M); await A.page.setInputFiles('#f-add', [F2]); await A.page.click('#f-send');
   await M.page.waitForSelector('#f-accept'); assert.strictEqual(await M.page.textContent('#f-accept'), 'Receive'); await M.page.click('#f-accept');
-  assert((await M.result()).includes('Received 1 file')); await A.result();
+  await M.has('Received 1 file'); await A.has('Sent 1 file');
   const [dl3] = await Promise.all([M.page.waitForEvent('download'), M.page.click('#f-save-0')]); assert(fs.readFileSync(await dl3.path()).equals(big));
   await A.page.setInputFiles('#f-add', [F2]); await A.page.click('#f-send'); await M.page.waitForSelector('#f-accept'); await M.page.context().close();
   await A.toast('connection to the other device'); await A.page.waitForSelector('#f-connect');
@@ -186,8 +192,9 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   await B.page.waitForSelector('#rc-sk'); await B.page.check('#rc-chk'); await B.page.click('#rc-go'); await B.page.waitForSelector('#new-note');
   await B.page.click('#new-note'); await B.page.fill('#ed-title', 'Still here'); await B.page.waitForFunction(() => document.querySelector('#ed-status')?.textContent === 'Saved and encrypted');
   await B.page.click('#to-files'); await B.page.waitForSelector('#f-drop'); assert(await B.page.evaluate(() => !!S.session));
+  for (const t of ['send', 'tools', 'files']) { await B.tab(t); assert(await B.page.evaluate(() => !!S.session)); }
   await B.page.click('#tab-notes'); await B.page.waitForSelector('#list .item'); assert.strictEqual(await B.page.inputValue('#ed-title'), 'Still here');
-  step('switching between Notes and Files leaves an open vault open and its note in place');
+  step('moving between all four tabs leaves an open vault open and its note in place');
 
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
   console.log('ALL FILES-TAB CHECKS PASSED');
