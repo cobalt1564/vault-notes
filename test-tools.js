@@ -1,0 +1,38 @@
+// Secret splitting: field arithmetic, every combination of pieces, and each way it can go wrong.
+const Tools = require('./tools.js'), assert = require('assert');
+const fails = async (p, re, label) => { let msg = null; try { await p; } catch (e) { msg = e.message; } assert(msg !== null, label + ' should fail'); assert(re.test(msg), label + ': "' + msg + '"'); };
+const combos = (arr, k) => k === 0 ? [[]] : arr.flatMap((v, i) => combos(arr.slice(i + 1), k - 1).map(c => [v, ...c]));
+(async () => {
+  const { mul, div } = Tools._gf;
+  for (let a = 1; a < 256; a++) { assert.strictEqual(mul(a, div(1, a)), 1); assert.strictEqual(div(mul(a, 87), 87), a); }
+  assert.strictEqual(mul(0x57, 0x83), 0xc1, 'matches the published AES field example');
+  const secret = 'Vault "Legacy" Secret Key: V1-ABCDE-FGHJK-MNPQR-STVWX-YZ012-3 ✓ café';
+  for (const [n, k] of [[2, 2], [3, 2], [5, 3], [8, 5], [16, 16]]) {
+    const pieces = await Tools.splitSecret(secret, n, k);
+    assert.strictEqual(pieces.length, n); assert(pieces.every(p => /^VNS1\.[0-9A-F]{6}\.\d+\.\d+\.\d+\.\d+\.[0-9A-Z-]+\.[0-9A-F]{4}$/.test(p)));
+    assert(pieces.every(p => !p.includes('ABCDE') && !p.toLowerCase().includes('legacy')));
+    const subsets = combos(pieces, k).slice(0, 60);
+    for (const sub of subsets) assert.strictEqual(await Tools.joinShares(sub.reverse().join('\n\n')), secret);
+    assert.strictEqual(await Tools.joinShares(pieces.join(' ')), secret, 'extra pieces are fine');
+    if (k > 2) await fails(Tools.joinShares(pieces.slice(0, k - 1).join('\n')), /needs \d+ different pieces/, 'too few');
+  }
+  const p3 = await Tools.splitSecret(secret, 3, 2), q3 = await Tools.splitSecret(secret, 3, 2);
+  await fails(Tools.joinShares(p3[0]), /needs 2 different pieces and only 1 was given/, 'one piece');
+  await fails(Tools.joinShares(p3[0] + '\n' + p3[0]), /only 1 was given/, 'same piece twice');
+  await fails(Tools.joinShares(p3[0] + '\n' + q3[1]), /different secrets/, 'pieces from two sets');
+  const typo = p3[1].replace(/\.([0-9A-Z])([0-9A-Z-]+)\.([0-9A-F]{4})$/, (m, a, b, c) => '.' + (a === 'A' ? 'B' : 'A') + b + '.' + c);
+  await fails(Tools.joinShares(p3[0] + '\n' + typo), /Piece 2 has a typo/, 'typo');
+  await fails(Tools.joinShares('hello'), /No pieces found/, 'nothing');
+  await fails(Tools.joinShares(p3[0].slice(0, 30)), /incomplete|typo/, 'cut short');
+  // forged piece with a recomputed check value still fails the final integrity check
+  const crypto = require('crypto'); const f = p3[1].split('.'); const d = f[6].replace(/-/g, ''); f[6] = (d[0] === 'A' ? 'B' : 'A') + d.slice(1);
+  f[7] = crypto.createHash('sha256').update(f.slice(0, 7).join('.')).digest('hex').slice(0, 4).toUpperCase();
+  await fails(Tools.joinShares(p3[0] + '\n' + f.join('.')), /did not fit together/, 'forged piece');
+  // tolerant of how people copy things: lower case, spaces, line breaks inside a piece, look-alike letters
+  const messy = p3[0].toLowerCase().replace(/-/g, ' ').replace(/\./g, '.\n') + '\r\n\r\n> ' + p3[2].replace(/0/g, 'O');
+  assert.strictEqual(await Tools.joinShares(messy), secret);
+  // a single piece of a 2-piece secret is statistically unrelated to the secret: over many splits each byte position is uniform
+  const one = 'A'; const seen = new Set(); for (let i = 0; i < 400; i++) seen.add((await Tools.splitSecret(one, 2, 2))[0].split('.')[6]); assert(seen.size > 150, 'piece contents vary: ' + seen.size);
+  await fails(Tools.splitSecret('', 3, 2), /nothing to split/, 'empty'); await fails(Tools.splitSecret('x', 3, 1), /at least 2/, 'k=1'); await fails(Tools.splitSecret('x'.repeat(5000), 3, 2), /too long/, 'long');
+  console.log('ALL TOOLS-MATH TESTS PASSED');
+})().catch(e => { console.error('FAIL', e); process.exit(1); });

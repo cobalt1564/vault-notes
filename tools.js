@@ -17,6 +17,81 @@ const Tools = (() => {
   const verdict = bits => bits < 50 ? 'Too easy to guess for anything important.' : bits < 64 ? 'Reasonable for a vault, where Argon2id slows guessing. Too short for a zip.'
     : bits < 90 ? 'Strong. Good for vaults, encrypted files and zips.' : 'Very strong, beyond any realistic guessing.';
   const normHex = s => String(s || '').toLowerCase().replace(/^sha-?256[:=\s]*/i, '').replace(/[^0-9a-f]/g, '');
-  return { pick, passphrase, verdict, normHex };
+
+  // ---- splitting a secret into pieces (Shamir's scheme over the 256-element field, one polynomial per byte) ----
+  // Any k pieces rebuild the secret exactly; fewer than k carry no information about it at all.
+  const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  (() => { let x = 1; for (let i = 0; i < 255; i++) { EXP[i] = x; LOG[x] = i; x ^= (x << 1) ^ (x & 0x80 ? 0x11b : 0); x &= 0xff; } for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255]; })();
+  const mul = (a, b) => a && b ? EXP[LOG[a] + LOG[b]] : 0;
+  const div = (a, b) => { if (!b) throw new Error('division by zero'); return a ? EXP[LOG[a] + 255 - LOG[b]] : 0; };
+  function splitBytes(secret, n, k) {
+    const shares = Array.from({ length: n }, () => new Uint8Array(secret.length));
+    const coef = new Uint8Array(k - 1);
+    for (let i = 0; i < secret.length; i++) {
+      C.getRandomValues(coef);
+      for (let x = 1; x <= n; x++) { let y = 0; for (let j = k - 2; j >= 0; j--) y = mul(y, x) ^ coef[j]; shares[x - 1][i] = mul(y, x) ^ secret[i]; }
+    }
+    coef.fill(0);
+    return shares;
+  }
+  function joinBytes(points) {      // points: [{ x, y: Uint8Array }]
+    const len = points[0].y.length, out = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      let acc = 0;
+      for (const p of points) { let num = 1, den = 1; for (const q of points) if (q !== p) { num = mul(num, q.x); den = mul(den, p.x ^ q.x); } acc ^= mul(p.y[i], div(num, den)); }
+      out[i] = acc;
+    }
+    return out;
+  }
+  const B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  function b32(bytes) { let bits = 0, val = 0, out = ''; for (const b of bytes) { val = (val << 8) | b; bits += 8; while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; } } if (bits) out += B32[(val << (5 - bits)) & 31]; return out; }
+  function unb32(str, len) {
+    const out = new Uint8Array(len); let bits = 0, val = 0, o = 0;
+    for (const ch of str) { const v = B32.indexOf(ch); if (v < 0) throw new Error('bad character'); val = (val << 5) | v; bits += 5; if (bits >= 8) { if (o < len) out[o++] = (val >>> (bits - 8)) & 255; bits -= 8; } }
+    if (o !== len) throw new Error('wrong length');
+    return out;
+  }
+  const te = new TextEncoder(), td = new TextDecoder('utf-8', { fatal: true });
+  const hex = u8 => [...u8].map(x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+  const sha = async u8 => new Uint8Array(await subtle.digest('SHA-256', u8));
+  // piece text: VNS1.<set>.<k>.<n>.<piece number>.<length>.<data>.<check>
+  async function splitSecret(text, n, k) {
+    const secret = te.encode(text);
+    if (!secret.length) throw new Error('There is nothing to split yet.');
+    if (secret.length > 4000) throw new Error('That is too long to split. Keep it under about 4,000 characters.');
+    if (!(k >= 2 && n >= k && n <= 16)) throw new Error('Choose between 2 and 16 pieces, with at least 2 needed.');
+    const body = new Uint8Array(secret.length + 4); body.set(secret); body.set((await sha(secret)).subarray(0, 4), secret.length);
+    const set = hex(C.getRandomValues(new Uint8Array(3))), shares = splitBytes(body, n, k), out = [];
+    for (let i = 0; i < n; i++) {
+      const head = ['VNS1', set, k, n, i + 1, body.length, b32(shares[i]).match(/.{1,5}/g).join('-')].join('.');
+      out.push(head + '.' + hex((await sha(te.encode(head.replace(/-/g, '')))).subarray(0, 2)));
+    }
+    body.fill(0);
+    return out;
+  }
+  async function joinShares(blob) {
+    const raw = String(blob || '').toUpperCase().replace(/[^0-9A-Z.]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+    const found = raw.split('VNS1.').slice(1).map(s => 'VNS1.' + s);
+    if (!found.length) throw new Error('No pieces found. Each piece starts with "VNS1." Paste them in whole.');
+    const pieces = new Map(); let meta = null;
+    for (const [idx, pc] of found.entries()) {
+      const f = pc.split('.');
+      if (f.length < 8) throw new Error('Piece ' + (idx + 1) + ' is incomplete. Paste the whole piece.');
+      const [, set, k, n, x, len, data, chk] = f;
+      if (hex((await sha(te.encode(f.slice(0, 7).join('.')))).subarray(0, 2)) !== chk.slice(0, 4)) throw new Error('Piece ' + (idx + 1) + ' has a typo in it. Check it against the original.');
+      const m = { set, k: +k, n: +n, len: +len };
+      if (meta && (meta.set !== m.set || meta.k !== m.k || meta.len !== m.len)) throw new Error('These pieces come from different secrets. Use pieces from the same set (they share the code "' + meta.set + '").');
+      meta = meta || m;
+      let y; try { y = unb32(data, m.len); } catch (e) { throw new Error('Piece ' + (idx + 1) + ' is damaged.'); }
+      if (!(+x >= 1 && +x <= 255)) throw new Error('Piece ' + (idx + 1) + ' is damaged.');
+      pieces.set(+x, y);
+    }
+    if (pieces.size < meta.k) throw new Error('This secret needs ' + meta.k + ' different pieces and only ' + pieces.size + ' ' + (pieces.size === 1 ? 'was' : 'were') + ' given.');
+    const body = joinBytes([...pieces.entries()].slice(0, meta.k).map(([x, y]) => ({ x, y })));
+    const secret = body.subarray(0, body.length - 4), want = (await sha(secret)).subarray(0, 4);
+    if (!want.every((b, i) => b === body[body.length - 4 + i])) throw new Error('The pieces did not fit together. One of them may belong to another secret.');
+    try { return td.decode(secret); } finally { body.fill(0); }
+  }
+  return { pick, passphrase, verdict, normHex, splitSecret, joinShares, _gf: { mul, div, splitBytes, joinBytes } };
 })();
 if (typeof module !== 'undefined') module.exports = Tools;

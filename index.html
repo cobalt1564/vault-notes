@@ -1195,7 +1195,82 @@ const Tools = (() => {
   const verdict = bits => bits < 50 ? 'Too easy to guess for anything important.' : bits < 64 ? 'Reasonable for a vault, where Argon2id slows guessing. Too short for a zip.'
     : bits < 90 ? 'Strong. Good for vaults, encrypted files and zips.' : 'Very strong, beyond any realistic guessing.';
   const normHex = s => String(s || '').toLowerCase().replace(/^sha-?256[:=\s]*/i, '').replace(/[^0-9a-f]/g, '');
-  return { pick, passphrase, verdict, normHex };
+
+  // ---- splitting a secret into pieces (Shamir's scheme over the 256-element field, one polynomial per byte) ----
+  // Any k pieces rebuild the secret exactly; fewer than k carry no information about it at all.
+  const EXP = new Uint8Array(512), LOG = new Uint8Array(256);
+  (() => { let x = 1; for (let i = 0; i < 255; i++) { EXP[i] = x; LOG[x] = i; x ^= (x << 1) ^ (x & 0x80 ? 0x11b : 0); x &= 0xff; } for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255]; })();
+  const mul = (a, b) => a && b ? EXP[LOG[a] + LOG[b]] : 0;
+  const div = (a, b) => { if (!b) throw new Error('division by zero'); return a ? EXP[LOG[a] + 255 - LOG[b]] : 0; };
+  function splitBytes(secret, n, k) {
+    const shares = Array.from({ length: n }, () => new Uint8Array(secret.length));
+    const coef = new Uint8Array(k - 1);
+    for (let i = 0; i < secret.length; i++) {
+      C.getRandomValues(coef);
+      for (let x = 1; x <= n; x++) { let y = 0; for (let j = k - 2; j >= 0; j--) y = mul(y, x) ^ coef[j]; shares[x - 1][i] = mul(y, x) ^ secret[i]; }
+    }
+    coef.fill(0);
+    return shares;
+  }
+  function joinBytes(points) {      // points: [{ x, y: Uint8Array }]
+    const len = points[0].y.length, out = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      let acc = 0;
+      for (const p of points) { let num = 1, den = 1; for (const q of points) if (q !== p) { num = mul(num, q.x); den = mul(den, p.x ^ q.x); } acc ^= mul(p.y[i], div(num, den)); }
+      out[i] = acc;
+    }
+    return out;
+  }
+  const B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  function b32(bytes) { let bits = 0, val = 0, out = ''; for (const b of bytes) { val = (val << 8) | b; bits += 8; while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; } } if (bits) out += B32[(val << (5 - bits)) & 31]; return out; }
+  function unb32(str, len) {
+    const out = new Uint8Array(len); let bits = 0, val = 0, o = 0;
+    for (const ch of str) { const v = B32.indexOf(ch); if (v < 0) throw new Error('bad character'); val = (val << 5) | v; bits += 5; if (bits >= 8) { if (o < len) out[o++] = (val >>> (bits - 8)) & 255; bits -= 8; } }
+    if (o !== len) throw new Error('wrong length');
+    return out;
+  }
+  const te = new TextEncoder(), td = new TextDecoder('utf-8', { fatal: true });
+  const hex = u8 => [...u8].map(x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+  const sha = async u8 => new Uint8Array(await subtle.digest('SHA-256', u8));
+  // piece text: VNS1.<set>.<k>.<n>.<piece number>.<length>.<data>.<check>
+  async function splitSecret(text, n, k) {
+    const secret = te.encode(text);
+    if (!secret.length) throw new Error('There is nothing to split yet.');
+    if (secret.length > 4000) throw new Error('That is too long to split. Keep it under about 4,000 characters.');
+    if (!(k >= 2 && n >= k && n <= 16)) throw new Error('Choose between 2 and 16 pieces, with at least 2 needed.');
+    const body = new Uint8Array(secret.length + 4); body.set(secret); body.set((await sha(secret)).subarray(0, 4), secret.length);
+    const set = hex(C.getRandomValues(new Uint8Array(3))), shares = splitBytes(body, n, k), out = [];
+    for (let i = 0; i < n; i++) {
+      const head = ['VNS1', set, k, n, i + 1, body.length, b32(shares[i]).match(/.{1,5}/g).join('-')].join('.');
+      out.push(head + '.' + hex((await sha(te.encode(head.replace(/-/g, '')))).subarray(0, 2)));
+    }
+    body.fill(0);
+    return out;
+  }
+  async function joinShares(blob) {
+    const raw = String(blob || '').toUpperCase().replace(/[^0-9A-Z.]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+    const found = raw.split('VNS1.').slice(1).map(s => 'VNS1.' + s);
+    if (!found.length) throw new Error('No pieces found. Each piece starts with "VNS1." Paste them in whole.');
+    const pieces = new Map(); let meta = null;
+    for (const [idx, pc] of found.entries()) {
+      const f = pc.split('.');
+      if (f.length < 8) throw new Error('Piece ' + (idx + 1) + ' is incomplete. Paste the whole piece.');
+      const [, set, k, n, x, len, data, chk] = f;
+      if (hex((await sha(te.encode(f.slice(0, 7).join('.')))).subarray(0, 2)) !== chk.slice(0, 4)) throw new Error('Piece ' + (idx + 1) + ' has a typo in it. Check it against the original.');
+      const m = { set, k: +k, n: +n, len: +len };
+      if (meta && (meta.set !== m.set || meta.k !== m.k || meta.len !== m.len)) throw new Error('These pieces come from different secrets. Use pieces from the same set (they share the code "' + meta.set + '").');
+      meta = meta || m;
+      let y; try { y = unb32(data, m.len); } catch (e) { throw new Error('Piece ' + (idx + 1) + ' is damaged.'); }
+      if (!(+x >= 1 && +x <= 255)) throw new Error('Piece ' + (idx + 1) + ' is damaged.');
+      pieces.set(+x, y);
+    }
+    if (pieces.size < meta.k) throw new Error('This secret needs ' + meta.k + ' different pieces and only ' + pieces.size + ' ' + (pieces.size === 1 ? 'was' : 'were') + ' given.');
+    const body = joinBytes([...pieces.entries()].slice(0, meta.k).map(([x, y]) => ({ x, y })));
+    const secret = body.subarray(0, body.length - 4), want = (await sha(secret)).subarray(0, 4);
+    if (!want.every((b, i) => b === body[body.length - 4 + i])) throw new Error('The pieces did not fit together. One of them may belong to another secret.');
+    try { return td.decode(secret); } finally { body.fill(0); }
+  }
+  return { pick, passphrase, verdict, normHex, splitSecret, joinShares, _gf: { mul, div, splitBytes, joinBytes } };
 })();
 
 </script>
@@ -1212,7 +1287,7 @@ const Tools = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.11.0';
+const APP_VERSION = '0.12.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1956,7 +2031,7 @@ async function openSettings() {
         h('p', { class: 'small muted', text: 'Or bring two devices on the same WiFi into step directly, with nothing stored anywhere else.' }),
         h('div', { class: 'row' }, b('peer', 'Sync with another device'))),
       h('h3', { text: 'Recovery and backup' }),
-      h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('export', 'Export backup package')),
+      h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('split', 'Split the Secret Key into pieces'), b('export', 'Export backup package')),
       !Backup.supported() ? h('p', { class: 'small muted', id: 'set-abstate', text: 'Keeping a backup file up to date automatically needs Chrome or Edge on a computer. On this device, use Export.' })
         : v.autoBackup ? h('div', { class: 'stack', style: 'gap:.4rem' },
             h('p', { class: 'small ' + (v.autoBackup.err || v.autoBackup.need ? 'bad' : 'muted'), id: 'set-abstate', text: 'Automatic backup file "' + v.autoBackup.file + '" in the folder "' + v.autoBackup.dir.name + '". ' +
@@ -2005,6 +2080,11 @@ async function openSettings() {
     if (!np) return;
     v.header = await VN.changePassphrase({ ...v, sk: S.sk }, S.session, np); await Store.putVault(v); await touchMeta();
     return toast('Passphrase changed. Export a fresh backup package now.');
+  }
+  if (act === 'split') {
+    if (!await verifyPassphrase('Confirm it is you', 'Enter the passphrase to split this vault\'s Secret Key into pieces.')) return;
+    T.ks = { ...T.ks, secret: 'Vault Notes vault "' + v.name + '"\nSecret Key: ' + S.sk, pieces: null, result: null }; T.tool = 'split'; S.view = 'tools'; render();
+    return toast('The Secret Key is in the box. Choose how many pieces, then split. The vault stays open.');
   }
   if (act === 'abdir') {
     let dir;
@@ -2343,7 +2423,7 @@ async function addFromDropbox() {
 
 // ---------- Files tab: encrypt, open and send files. Never touches vault keys or vault storage. ----------
 const F = { picked: [], link: null, busy: false, offer: null, inc: null, out: null, result: null, status: '', done: 0, total: 0, chain: Promise.resolve(), draft: '', texts: [], textOut: null, at: 'files', unseen: false };
-const T = { tool: null, pg: { n: 6, sep: ' ', capital: false, digit: false, out: null }, fp: { items: [], expect: '' } };
+const T = { tool: null, pg: { n: 6, sep: ' ', capital: false, digit: false, out: null }, fp: { items: [], expect: '' }, ks: { secret: '', n: 3, k: 2, pieces: null, set: '', join: '', result: null } };
 const FRAME = 16384, WINDOW = 8 << 20;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const defer = () => { const d = {}; d.promise = new Promise((res, rej) => { d.resolve = res; d.reject = rej; }); d.promise.catch(() => {}); return d; };
@@ -2784,9 +2864,46 @@ function toolFingerprint() {
     want && want.length !== 64 ? h('p', { class: 'small warn', text: 'A SHA-256 fingerprint has 64 characters; that one has ' + want.length + '.' }) : null,
     h('p', { class: 'small muted', text: 'The fingerprint shown is SHA-256, the kind most download pages publish. Files are read on this device only.' }));
 }
+function pieceSheet(piece, i, st) {
+  return ['VAULT NOTES: ONE PIECE OF A SPLIT SECRET', '========================================', '', 'This is piece ' + (i + 1) + ' of ' + st.pieces.length + '. Any ' + st.kUsed + ' of the pieces rebuild the secret.',
+    'On its own this piece reveals nothing about the secret.', '', 'Set code: ' + st.set + '   (every piece of the same secret carries this code)', '', piece, '',
+    'TO REBUILD THE SECRET', '1. Collect ' + st.kUsed + ' pieces with the same set code.', '2. Open the Vault Notes app and go to Tools, then "Split a secret into pieces".',
+    '3. Paste the pieces into "Rejoin pieces" and press Rejoin.', '', 'Keep this piece somewhere safe and apart from the other pieces.'].join('\n');
+}
+function toolSplit() {
+  const st = T.ks;
+  const nSel = h('select', { id: 'ks-n', onchange: e => { st.n = +e.target.value; if (st.k > st.n) st.k = st.n; renderTools(); } }, [2, 3, 4, 5, 6, 7, 8].map(v => h('option', { value: v, selected: st.n === v }, v + ' pieces')));
+  const kSel = h('select', { id: 'ks-k', onchange: e => { st.k = +e.target.value; } }, Array.from({ length: st.n - 1 }, (_, i) => i + 2).map(v => h('option', { value: v, selected: st.k === v }, 'any ' + v)));
+  const split = async () => {
+    try { const pieces = await Tools.splitSecret(st.secret, st.n, st.k); st.pieces = pieces; st.kUsed = st.k; st.set = pieces[0].split('.')[1]; st.secret = ''; renderTools(); }
+    catch (e) { toast(e.message); }
+  };
+  const rejoin = async () => { try { st.result = { text: await Tools.joinShares(st.join) }; st.join = ''; renderTools(); } catch (e) { toast(e.message); } };
+  return h('div', { class: 'stack' },
+    h('p', { class: 'muted', text: 'Split a secret so that no one person or place holds all of it. For example 3 pieces where any 2 rebuild it: you can lose one, and no single holder can use theirs alone.' }),
+    h('h3', { text: 'Split' }),
+    st.pieces ? h('div', { class: 'stack', id: 'ks-pieces' },
+      h('div', { class: 'notice', text: st.pieces.length + ' pieces made, set code ' + st.set + '. Any ' + st.kUsed + ' rebuild the secret. Give each to a different person or place, then clear this screen. The secret itself has been cleared from the box.' }),
+      st.pieces.map((pc, i) => h('div', { class: 'stack', style: 'gap:.3rem' }, h('strong', { text: 'Piece ' + (i + 1) + ' of ' + st.pieces.length }),
+        h('textarea', { id: 'ks-piece-' + i, class: 'mono small', readonly: true, rows: 3, 'aria-label': 'Piece ' + (i + 1), value: pc }),
+        h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(pc, 'Piece copied') }, 'Copy'),
+          h('button', { class: 'btn small', onclick: () => saveFile('vault-notes-piece-' + (i + 1) + '-of-' + st.pieces.length + '-' + st.set + '.txt', new Blob([pieceSheet(pc, i, st)], { type: 'text/plain' })) }, 'Save as a sheet')))),
+      h('div', {}, h('button', { class: 'btn', id: 'ks-clear', onclick: () => { st.pieces = null; renderTools(); } }, 'Clear the pieces from this screen')))
+    : h('div', { class: 'stack' },
+      h('textarea', { id: 'ks-secret', rows: 3, placeholder: 'The secret to split, for example a Secret Key or a passphrase', 'aria-label': 'Secret to split', value: st.secret, oninput: e => { st.secret = e.target.value; } }),
+      h('div', { class: 'row' }, h('label', {}, 'Make', nSel), h('label', {}, 'Needed to rebuild', kSel)),
+      h('div', {}, h('button', { class: 'btn primary', id: 'ks-split', onclick: split }, 'Split into pieces'))),
+    h('h3', { text: 'Rejoin pieces' }),
+    st.result ? h('div', { class: 'stack', style: 'gap:.3rem' }, h('textarea', { id: 'ks-result', readonly: true, rows: 3, 'aria-label': 'The rebuilt secret', value: st.result.text }),
+      h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(st.result.text) }, 'Copy'), h('button', { class: 'btn small', id: 'ks-forget', onclick: () => { st.result = null; renderTools(); } }, 'Clear'))) : null,
+    h('textarea', { id: 'ks-join', class: 'mono small', rows: 4, placeholder: 'Paste enough pieces here, one after another. Each starts with VNS1.', 'aria-label': 'Pieces to rejoin', value: st.join, oninput: e => { st.join = e.target.value; } }),
+    h('div', {}, h('button', { class: 'btn', id: 'ks-rejoin', onclick: rejoin }, 'Rejoin')),
+    h('p', { class: 'small muted', text: 'Each piece is checked for typing mistakes, and the rebuilt secret is checked before it is shown. Fewer pieces than needed reveal nothing, not even part of the secret. Nothing is stored or sent.' }));
+}
 const TOOLS = [
   { id: 'passphrase', title: 'Passphrase generator', blurb: 'Random-word passphrases, with a measure of how strong each one is.', view: toolPassphrase },
   { id: 'fingerprint', title: 'File fingerprint checker', blurb: 'Confirm a download is genuine, or that two files are identical.', view: toolFingerprint },
+  { id: 'split', title: 'Split a secret into pieces', blurb: 'Share a Secret Key or passphrase among several people or places, so that only some of them together can rebuild it.', view: toolSplit },
 ];
 function viewTools() {
   const tool = TOOLS.find(t => t.id === T.tool);

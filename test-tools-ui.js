@@ -66,6 +66,25 @@ const sha = b => crypto.createHash('sha256').update(b).digest('hex');
   await page.click('#lock'); await page.click('[data-open]'); await page.fill('#ul-pass', sug); await page.click('#ul-go'); await page.waitForSelector('#new-note');
   step('"Suggest a strong one" fills and shows a six-word passphrase that then opens the vault');
 
+  // ---- splitting a secret ----
+  await page.click('#to-files'); await page.click('#tab-tools'); await page.click('#open-split');
+  const SECRET = 'bank safe combination 31-07-22 \u2713';
+  await page.fill('#ks-secret', SECRET); await page.selectOption('#ks-n', '3'); await page.selectOption('#ks-k', '2'); await page.click('#ks-split'); await page.waitForSelector('#ks-pieces');
+  const pcs = [await page.inputValue('#ks-piece-0'), await page.inputValue('#ks-piece-1'), await page.inputValue('#ks-piece-2')];
+  assert(pcs.every(p => p.startsWith('VNS1.') && !p.includes('31-07-22'))); assert.strictEqual(new Set(pcs.map(p => p.split('.')[1])).size, 1);
+  assert.strictEqual(await page.locator('#ks-secret').count(), 0, 'the secret is cleared from the screen once split');
+  await page.fill('#ks-join', pcs[2]); await page.click('#ks-rejoin'); await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('needs 2 different pieces'));
+  await page.fill('#ks-join', pcs[2] + '\n\n' + pcs[0]); await page.click('#ks-rejoin'); await page.waitForSelector('#ks-result'); assert.strictEqual(await page.inputValue('#ks-result'), SECRET);
+  assert.strictEqual(await Tools.joinShares(pcs[1] + ' ' + pcs[2]), SECRET, 'pieces made in the browser rejoin outside it');
+  await page.click('#ks-forget'); await page.click('#ks-clear'); await fits();
+  // from a vault's settings the Secret Key arrives ready to split, after the passphrase is confirmed
+  await page.click('#tab-notes'); await page.click('#settings'); await page.click('#set-split'); await page.fill('#ask-pass', sug); await page.click('.modal button[type=submit]');
+  await page.waitForSelector('#ks-secret'); const pre = await page.inputValue('#ks-secret'); assert(/Vault Notes vault "Suggested"\nSecret Key: V1-/.test(pre));
+  await page.selectOption('#ks-n', '5'); await page.selectOption('#ks-k', '3'); await page.click('#ks-split'); await page.waitForSelector('#ks-piece-4');
+  const five = []; for (let i = 0; i < 5; i++) five.push(await page.inputValue('#ks-piece-' + i));
+  assert.strictEqual(await Tools.joinShares([five[4], five[1], five[2]].join('\n')), pre); assert(await page.evaluate(() => !!S.session), 'the vault stays open');
+  step('a secret splits into pieces that rejoin only with enough of them; a vault\'s Secret Key can be sent straight to the splitter');
+
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
   console.log('ALL TOOLS CHECKS PASSED');
   await browser.close(); server.close();
