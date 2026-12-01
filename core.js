@@ -62,17 +62,24 @@ const VN = (() => {
   }
 
   // ---- key derivation ----
-  async function deriveKEK(pass, skBytes, header, vaultId) {
-    const pw = enc.encode(pass.normalize('NFKC')), k = header.kdf;
-    let stretched;
-    if (header.v === 1 && k.alg === PBKDF) {
+  // turns a passphrase into 32 bytes, slowly, by the method named in k
+  async function stretch(pass, k) {
+    const pw = enc.encode(pass.normalize('NFKC'));
+    if (k.alg === PBKDF) {
       const pk = await subtle.importKey('raw', pw, 'PBKDF2', false, ['deriveBits']);
-      stretched = new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-512', salt: k.salt, iterations: k.iter }, pk, 256));
-    } else if (header.v === 1 && k.alg === ARGON) {
-      if (!argon2) throw new Error('This vault is protected with Argon2id, which this page is not able to run.');
-      stretched = new Uint8Array(await argon2({ password: pw, salt: k.salt, m: k.m, t: k.t, p: k.p }));
-      if (stretched.length !== 32) throw new Error('Argon2id returned an unexpected result.');
-    } else throw new Error('This vault uses a newer format than this app understands.');
+      return new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-512', salt: k.salt, iterations: k.iter }, pk, 256));
+    }
+    if (k.alg === ARGON) {
+      if (!argon2) throw new Error('This is protected with Argon2id, which this page is not able to run.');
+      const out = new Uint8Array(await argon2({ password: pw, salt: k.salt, m: k.m, t: k.t, p: k.p }));
+      if (out.length !== 32) throw new Error('Argon2id returned an unexpected result.');
+      return out;
+    }
+    throw new Error('This uses a newer format than this app understands.');
+  }
+  async function deriveKEK(pass, skBytes, header, vaultId) {
+    if (header.v !== 1) throw new Error('This vault uses a newer format than this app understands.');
+    const stretched = await stretch(pass, header.kdf);
     const ikm = concat(stretched, skBytes);
     const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
     stretched.fill(0); ikm.fill(0);
@@ -283,6 +290,6 @@ const VN = (() => {
 
   return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
     sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage,
-    signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
+    stretch, defaultKdf, signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
 })();
 if (typeof module !== 'undefined') module.exports = VN;
