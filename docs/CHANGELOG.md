@@ -4,7 +4,21 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.13.0.
+**Release status:** the live web app is at 0.15.0.
+
+## 0.15.0 (1 Dec 2026) Two-factor codes in notes
+- A note's sensitive fields can now include a two-factor code: paste the setup key or the otpauth:// link a site gives you, or use a picture of its QR code, and the note shows the current sign-in code with a countdown.
+- The setup key is encrypted with the note like any other field, and synced and backed up with it.
+- Supports 6 to 8 digits, SHA-1, SHA-256 and SHA-512, and custom periods. Checked against the published RFC 6238 test values.
+- Codes depend on the device clock being right.
+
+## 0.14.0 (1 Dec 2026) Keys and signatures
+- New tool: create a personal key, kept encrypted inside a vault. Share the public half as text or a QR code; add other people's public keys and compare fingerprints.
+- Encrypt text for a person so only their key opens it, with no passphrase to pass on. Sign text or files; check signatures (checking works without a vault open).
+- Files tab: "Encrypt for a person" makes a .vnpk file that only their key opens. "Open" recognises these.
+- The key record syncs and is backed up with the vault, and is not shown among the notes.
+- Uses P-256 (ECDH for encryption, ECDSA for signatures) from the browser's built-in cryptography. Cross-checked against Node's crypto module.
+- Note: P-256 is not resistant to future quantum computers. Vault contents are unaffected (they use symmetric encryption only), but things encrypted for a key do not have that protection.
 
 ## 0.13.0 (1 Dec 2026) Photo detail remover and text by QR code
 - New tool: removes the hidden details from photos (location, date, camera model, author, comments, editing history, and anything stuck on after the picture such as a short video clip). The original is not changed.

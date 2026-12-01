@@ -92,6 +92,39 @@ const Tools = (() => {
     if (!want.every((b, i) => b === body[body.length - 4 + i])) throw new Error('The pieces did not fit together. One of them may belong to another secret.');
     try { return td.decode(secret); } finally { body.fill(0); }
   }
-  return { pick, passphrase, verdict, normHex, splitSecret, joinShares, _gf: { mul, div, splitBytes, joinBytes } };
+  // ---- two-factor codes (TOTP, RFC 6238) ----
+  // Accepts a setup key (base32, spaces and dashes ignored) or a whole otpauth:// link.
+  function parseOtp(text) {
+    let t = String(text || '').trim(), digits = 6, period = 30, alg = 'SHA-1', label = '';
+    if (/^otpauth:\/\//i.test(t)) {
+      let u; try { u = new URL(t); } catch (e) { throw new Error('That setup link is not valid.'); }
+      if (u.host.toLowerCase() !== 'totp') throw new Error('Only time-based codes are supported, and this link is for a different kind.');
+      const q = u.searchParams; t = q.get('secret') || '';
+      if (q.get('digits')) digits = +q.get('digits'); if (q.get('period')) period = +q.get('period');
+      const a = (q.get('algorithm') || 'SHA1').toUpperCase().replace('-', ''); alg = { SHA1: 'SHA-1', SHA256: 'SHA-256', SHA512: 'SHA-512' }[a];
+      if (!alg) throw new Error('That setup link uses a method this app does not support.');
+      try { label = decodeURIComponent(u.pathname.replace(/^\/+/, '')); } catch (e) {}
+      if (q.get('issuer') && !label.toLowerCase().startsWith(q.get('issuer').toLowerCase())) label = q.get('issuer') + (label ? ': ' + label : '');
+    }
+    const clean = t.replace(/[\s-]/g, '').replace(/=+$/, '').toUpperCase();
+    if (!clean) throw new Error('Enter the setup key.');
+    if (!/^[A-Z2-7]+$/.test(clean)) throw new Error('That setup key is not valid. It should contain only letters and the digits 2 to 7.');
+    const out = []; let bits = 0, acc = 0;
+    for (const ch of clean) { acc = (acc << 5) | 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(ch); bits += 5; if (bits >= 8) { bits -= 8; out.push((acc >> bits) & 0xff); } }
+    if (!out.length) throw new Error('That setup key is too short.');
+    if (![6, 7, 8].includes(digits) || !(period >= 5 && period <= 300)) throw new Error('That setup link asks for settings this app does not support.');
+    return { secret: new Uint8Array(out), digits, period, alg, label: label.slice(0, 80) };
+  }
+  // Resolves to { code, left } - the current code and how many seconds it has left.
+  async function totp(text, now) {
+    const o = typeof text === 'string' ? parseOtp(text) : text, t = now == null ? Date.now() : now, step = Math.floor(t / 1000 / o.period);
+    const msg = new Uint8Array(8); new DataView(msg.buffer).setBigUint64(0, BigInt(step));
+    const key = await crypto.subtle.importKey('raw', o.secret, { name: 'HMAC', hash: o.alg }, false, ['sign']);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, msg)), off = mac[mac.length - 1] & 15;
+    const num = ((mac[off] & 0x7f) << 24 | mac[off + 1] << 16 | mac[off + 2] << 8 | mac[off + 3]) >>> 0;
+    return { code: String(num % 10 ** o.digits).padStart(o.digits, '0'), left: o.period - Math.floor(t / 1000) % o.period };
+  }
+
+  return { parseOtp, totp, pick, passphrase, verdict, normHex, splitSecret, joinShares, _gf: { mul, div, splitBytes, joinBytes } };
 })();
 if (typeof module !== 'undefined') module.exports = Tools;

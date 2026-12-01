@@ -34,5 +34,22 @@ const combos = (arr, k) => k === 0 ? [[]] : arr.flatMap((v, i) => combos(arr.sli
   // a single piece of a 2-piece secret is statistically unrelated to the secret: over many splits each byte position is uniform
   const one = 'A'; const seen = new Set(); for (let i = 0; i < 400; i++) seen.add((await Tools.splitSecret(one, 2, 2))[0].split('.')[6]); assert(seen.size > 150, 'piece contents vary: ' + seen.size);
   await fails(Tools.splitSecret('', 3, 2), /nothing to split/, 'empty'); await fails(Tools.splitSecret('x', 3, 1), /at least 2/, 'k=1'); await fails(Tools.splitSecret('x'.repeat(5000), 3, 2), /too long/, 'long');
+  // ---- two-factor codes: the published RFC 6238 test values ----
+  {
+    const b32 = buf => { let bits = '', out = ''; for (const b of buf) bits += b.toString(2).padStart(8, '0'); for (let i = 0; i < bits.length; i += 5) out += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[parseInt(bits.slice(i, i + 5).padEnd(5, '0'), 2)]; return out; };
+    const seed = n => b32(Buffer.from('1234567890'.repeat(7).slice(0, n)));
+    const link = (alg, n) => 'otpauth://totp/Example:alice@example.com?secret=' + seed(n) + '&issuer=Example&digits=8&algorithm=' + alg;
+    const rfc = [[59, '94287082', '46119246', '90693936'], [1111111109, '07081804', '68084774', '25091201'], [1111111111, '14050471', '67062674', '99943326'], [1234567890, '89005924', '91819424', '93441116'], [2000000000, '69279037', '90698825', '38618901'], [20000000000, '65353130', '77737706', '47863826']];
+    for (const [t, a, b, c] of rfc) {
+      assert.strictEqual((await Tools.totp(link('SHA1', 20), t * 1000)).code, a); assert.strictEqual((await Tools.totp(link('SHA256', 32), t * 1000)).code, b); assert.strictEqual((await Tools.totp(link('SHA512', 64), t * 1000)).code, c);
+    }
+    // the everyday form: a bare setup key, six digits, thirty seconds
+    const six = await Tools.totp('gezd gnbv-gy3t qojq GEZD GNBV GY3T QOJQ', 59000); assert.strictEqual(six.code, '287082'); assert.strictEqual(six.left, 1);
+    assert.strictEqual((await Tools.totp(seed(20), 60000)).left, 30); assert.notStrictEqual((await Tools.totp(seed(20), 60000)).code, six.code);
+    const p = Tools.parseOtp(link('SHA1', 20)); assert.strictEqual(p.label, 'Example:alice@example.com'); assert.strictEqual(p.digits, 8);
+    assert.strictEqual(Tools.parseOtp('otpauth://totp/bob?secret=' + seed(20) + '&issuer=Acme&period=60').label, 'Acme: bob');
+    for (const [bad, re] of [['', /Enter the setup key/], ['abc 189', /not valid/], ['otpauth://hotp/x?secret=' + seed(20), /time-based/], ['otpauth://totp/x?secret=' + seed(20) + '&digits=12', /settings/], ['otpauth://totp/x?secret=' + seed(20) + '&algorithm=MD5', /does not support/], ['A', /too short/]])
+      assert.throws(() => Tools.parseOtp(bad), re, bad);
+  }
   console.log('ALL TOOLS-MATH TESTS PASSED');
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

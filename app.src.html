@@ -176,7 +176,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.14.0';
+const APP_VERSION = '0.15.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -768,9 +768,39 @@ function renderRead(n) {
   if (!n.body.trim()) out.append(h('p', { class: 'muted', text: 'No text yet. Switch to Edit to write. Lines starting with "- [ ]" become tick boxes.' }));
   return out;
 }
+// two-factor codes: every visible code is refreshed once a second from the note's own (encrypted) setup key
+async function tickOtp() {
+  for (const el of document.querySelectorAll('.otp')) {
+    const f = el._f; if (!f) continue;
+    try { if (!f.value.trim()) throw new Error('Enter the setup key to see codes.'); const r = await Tools.totp(f.value); el._code = r.code; el.textContent = r.code.replace(/(\d{3,4})(?=\d{3,4}$)/, '$1 ') + '  ' + r.left + 's'; el.classList.toggle('warn', r.left <= 5); el.classList.remove('muted'); }
+    catch (e) { el._code = ''; el.textContent = e.message; el.classList.add('muted'); el.classList.remove('warn'); }
+  }
+}
+setInterval(tickOtp, 1000);
+async function otpFromPicture(file, f, n) {
+  try {
+    const bmp = await createImageBitmap(file), sc = Math.min(1, 1600 / Math.max(bmp.width, bmp.height)), cv = document.createElement('canvas');
+    cv.width = Math.round(bmp.width * sc); cv.height = Math.round(bmp.height * sc); const g = cv.getContext('2d'); g.drawImage(bmp, 0, 0, cv.width, cv.height);
+    const r = decodeQR(g.getImageData(0, 0, cv.width, cv.height)); if (!r) return toast('No QR code was found in that picture.');
+    const o = Tools.parseOtp(r); f.value = r; if (!f.label.trim() && o.label) f.label = o.label; touch(); $('#ed-fields').replaceWith(renderFields(n)); toast('Setup code read. Check that the code shown matches what the site expects.');
+  } catch (e) { toast(/setup|supported|support/.test((e && e.message) || '') ? e.message : 'That picture does not hold a two-factor setup code.'); }
+}
 function renderFields(n) {
   const box = h('div', { class: 'stack', id: 'ed-fields' });
   n.fields.forEach((f, i) => {
+    if (f.kind === 'totp') {
+      const val = h('input', { id: 'fv-' + i, type: 'password', class: 'mono', value: f.value, placeholder: 'Setup key, or the otpauth:// link', autocomplete: 'off', 'aria-label': 'Setup key', oninput: e => { f.value = e.target.value; touch(); tickOtp(); } });
+      const code = h('span', { class: 'otp mono', id: 'fc-' + i, 'aria-live': 'off', text: '…' }); code._f = f;
+      const pic = h('input', { type: 'file', id: 'fq-' + i, accept: 'image/*', hidden: true, onchange: e => { const file = e.target.files[0]; e.target.value = ''; if (file) otpFromPicture(file, f, n); } });
+      box.append(h('div', { class: 'frow' },
+        h('input', { id: 'fl-' + i, value: f.label, placeholder: 'Account, e.g. Email', 'aria-label': 'Label', autocomplete: 'off', oninput: e => { f.label = e.target.value; touch(); } }), val,
+        h('div', { class: 'row' }, code, pic,
+          h('button', { class: 'btn small', id: 'fcopy-' + i, onclick: () => code._code ? copyText(code._code, 'Code copied') : toast('There is no code to copy yet.') }, 'Copy code'),
+          h('button', { class: 'btn small', onclick: e => { const show = val.type === 'password'; val.type = show ? 'text' : 'password'; e.target.textContent = show ? 'Hide key' : 'Show key'; } }, 'Show key'),
+          h('button', { class: 'btn small', onclick: () => pic.click() }, 'From a QR picture'),
+          h('button', { class: 'btn small danger', onclick: () => { n.fields.splice(i, 1); touch(); $('#ed-fields').replaceWith(renderFields(n)); } }, 'Remove'))));
+      return;
+    }
     const val = h('input', { id: 'fv-' + i, type: 'password', class: 'mono', value: f.value, placeholder: 'Value', autocomplete: 'off', 'aria-label': 'Value', oninput: e => { f.value = e.target.value; touch(); } });
     box.append(h('div', { class: 'frow' },
       h('input', { id: 'fl-' + i, value: f.label, placeholder: 'Label, e.g. Bank PIN', 'aria-label': 'Label', autocomplete: 'off', oninput: e => { f.label = e.target.value; touch(); } }), val,
@@ -779,7 +809,9 @@ function renderFields(n) {
         h('button', { class: 'btn small', onclick: () => copyText(f.value) }, 'Copy'),
         h('button', { class: 'btn small danger', onclick: () => { n.fields.splice(i, 1); touch(); $('#ed-fields').replaceWith(renderFields(n)); } }, 'Remove'))));
   });
-  box.append(h('div', {}, h('button', { class: 'btn small', id: 'add-field', onclick: () => { n.fields.push({ label: '', value: '' }); touch(); $('#ed-fields').replaceWith(renderFields(n)); const l = $('#fl-' + (n.fields.length - 1)); if (l) l.focus(); } }, 'Add a field')));
+  box.append(h('div', {}, h('button', { class: 'btn small', id: 'add-field', onclick: () => { n.fields.push({ label: '', value: '' }); touch(); $('#ed-fields').replaceWith(renderFields(n)); const l = $('#fl-' + (n.fields.length - 1)); if (l) l.focus(); } }, 'Add a field'),
+    ' ', h('button', { class: 'btn small', id: 'add-otp', title: 'Shows the six-digit sign-in codes for an account, like an authenticator app', onclick: () => { n.fields.push({ label: '', value: '', kind: 'totp' }); touch(); $('#ed-fields').replaceWith(renderFields(n)); const l = $('#fl-' + (n.fields.length - 1)); if (l) l.focus(); } }, 'Add a two-factor code')));
+  setTimeout(tickOtp, 0);
   return box;
 }
 async function openAttachment(a) {

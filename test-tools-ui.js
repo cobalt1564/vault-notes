@@ -125,6 +125,31 @@ open(os.path.join(d, 'notes.txt'), 'w').write('not a picture')`, pdir]);
   await page.fill('#t-text', 'y'.repeat(1200)); await page.click('#t-qr'); await page.waitForSelector('#qr-show'); await page.click('#qr-done'); await page.fill('#t-text', '');
   step('short text crosses between two separate browsers as a QR code, accents and symbols intact; over-long text is refused');
 
+  // ---- two-factor codes inside a note ----
+  const KEY = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
+  await page.click('#tab-notes'); await page.click('#new-note'); await page.fill('#ed-title', 'Email account'); await page.click('summary:has-text("Sensitive fields")'); await page.click('#add-otp');
+  await page.waitForFunction(() => document.querySelector('#fc-0').textContent.includes('Enter the setup key'));
+  await page.fill('#fv-0', 'not a key 189'); await page.waitForFunction(() => document.querySelector('#fc-0').textContent.includes('not valid'));
+  await page.fill('#fl-0', 'Email'); await page.fill('#fv-0', 'gezd gnbv gy3t qojq gezd gnbv gy3t qojq'); await page.waitForFunction(() => /^\d{3} \d{3}  \d+s$/.test(document.querySelector('#fc-0').textContent));
+  const near = async () => { const now = Date.now(); return [(await Tools.totp(KEY, now)).code, (await Tools.totp(KEY, now - 30000)).code, (await Tools.totp(KEY, now + 30000)).code]; };
+  const shown = (await page.textContent('#fc-0')).slice(0, 7).replace(' ', ''); assert((await near()).includes(shown), 'the code shown matches an independent calculation');
+  assert.strictEqual(await page.getAttribute('#fv-0', 'type'), 'password', 'the setup key is hidden by default');
+  // a second account, set up from a picture of the QR code a website would show
+  const LINK = 'otpauth://totp/bob@example.com?secret=' + KEY + '&issuer=Acme&digits=8&period=60';
+  const qpng = Buffer.from((await page.evaluate(t => { const c = document.createElement('canvas'); drawQR(c, t); return c.toDataURL('image/png'); }, LINK)).split(',')[1], 'base64');
+  await page.click('#add-otp'); await page.setInputFiles('#fq-1', { name: 'setup.png', mimeType: 'image/png', buffer: qpng });
+  await page.waitForFunction(() => /^\d{4} \d{4}  \d+s$/.test((document.querySelector('#fc-1') || {}).textContent || '')); assert.strictEqual(await page.inputValue('#fl-1'), 'Acme: bob@example.com');
+  await page.setInputFiles('#fq-1', { name: 'plain.png', mimeType: 'image/png', buffer: fs.readFileSync(path.join(pdir, 'plain.png')) }); await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('No QR code was found'));
+  await page.waitForFunction(() => document.querySelector('#ed-status').textContent === 'Saved and encrypted', null, { timeout: 15000 });
+  const saved = await page.evaluate(() => [...S.notes.values()].find(n => n.title === 'Email account').fields); assert.deepStrictEqual(saved.map(f => f.kind), ['totp', 'totp']); assert.strictEqual(saved[1].value, LINK);
+  const stored = await page.evaluate(async () => (await Store.items(S.vault.id, 'note')).map(r => Array.from(r.ct).map(b => String.fromCharCode(b)).join('')).join('')); assert(!stored.includes(KEY) && !stored.toLowerCase().includes('gezd gnbv'), 'setup keys are encrypted in storage');
+  // codes keep ticking, and are back after locking and unlocking
+  const c1 = await page.textContent('#fc-0'); await page.waitForFunction(c => document.querySelector('#fc-0').textContent !== c, c1, { timeout: 5000 });
+  await page.click('#lock'); await page.waitForSelector('[data-open]'); await page.click('[data-open]'); await page.fill('#ul-pass', sug); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 });
+  await page.click('text=Email account'); await page.click('summary:has-text("Sensitive fields")'); await page.waitForFunction(() => /^\d{3} \d{3}  \d+s$/.test((document.querySelector('#fc-0') || {}).textContent || ''));
+  assert((await near()).includes((await page.textContent('#fc-0')).slice(0, 7).replace(' ', ''))); await fits();
+  step('two-factor codes in a note match an independent calculation, can be set up from a QR picture, tick over, and survive lock and unlock');
+
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
   console.log('ALL TOOLS CHECKS PASSED');
   await browser.close(); server.close();

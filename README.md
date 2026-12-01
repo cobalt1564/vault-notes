@@ -2,7 +2,7 @@
 
 Encrypted notes, plus tools for encrypting and moving files, in a single HTML file. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
 
-**Status:** personal project, version 0.14.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
+**Status:** personal project, version 0.15.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
 
 ## Use it
 
@@ -40,14 +40,16 @@ node test-core.js      # encryption core
 node test-sync.js      # sync engine with simulated devices
 node test-files.js     # the .vnfiles archive format
 node test-zip.js       # zip support (needs unzip, zip and Python's pyzipper)
-node test-tools.js     # secret splitting
+node test-tools.js     # secret splitting and two-factor codes
+node test-pk.js        # public-key encryption and signing
 node test-imgclean.js  # photo detail removal (needs Python's Pillow)
 node test-e2e.js       # the app in headless Chrome
 node test-dropbox.js   # two browsers through a simulated Dropbox
 node test-peer.js      # three browsers syncing directly
 node test-backup.js    # the automatic backup file
 node test-files-ui.js  # the Files and Send tabs in real browsers
-node test-tools-ui.js  # the Tools tab and QR text transfer
+node test-tools-ui.js  # the Tools tab, QR text transfer, two-factor codes
+node test-keys-ui.js   # two people exchanging keys, messages, files and signatures
 ```
 
 The browser tests need Playwright and Chrome. The Dropbox test runs against a simulation of Dropbox's documented HTTP behaviour, not the real service.
@@ -60,8 +62,9 @@ The browser tests need Playwright and Chrome. The Dropbox test runs against a si
 | `peer.js` | device-to-device connection and exchange |
 | `files.js` | streaming encrypted archive format |
 | `zips.js` | standard zip creation and extraction |
-| `tools.js` | passphrase generator and secret splitting |
+| `tools.js` | passphrase generator, secret splitting, two-factor codes |
 | `imgclean.js` | hidden-detail removal for JPEG, PNG and WebP |
+| `pk.js` | public keys: encrypting for a person, signing and checking |
 | `app.src.html` | interface and app logic |
 | `vendor/` | hash-wasm 4.12.0 Argon2 (MIT), qrcode-generator 1.4.4 (MIT), jsQR 1.4.0 (Apache-2.0), zip.js 2.8.61 (BSD-3-Clause, licence text included), hash-wasm 4.12.0 SHA-256 (MIT), EFF large word list (CC BY 3.0 US) |
 | `index.html` | built output |
