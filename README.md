@@ -2,7 +2,7 @@
 
 Encrypted notes in a single HTML file, with optional sync. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
 
-**Status:** personal project, version 0.7.1. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
+**Status:** personal project, version 0.8.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
 
 ## Use it
 
@@ -32,6 +32,7 @@ node test-sync.js      # sync engine with simulated devices
 node test-e2e.js       # the app in headless Chrome
 node test-dropbox.js   # two browsers through a simulated Dropbox
 node test-peer.js      # three browsers syncing directly
+node test-backup.js    # the automatic backup file
 ```
 
 The browser tests need Playwright and Chrome. The Dropbox test runs against a simulation of Dropbox's documented HTTP behaviour, not the real service.

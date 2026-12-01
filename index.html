@@ -901,7 +901,7 @@ const Peer = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.8.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1074,7 +1074,7 @@ const Bio = {
 };
 
 // ---------- state ----------
-const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false, argon: false, sk: null, usePass: false, bioTries: 0, unsynced: false, syncing: false, syncTimer: null, dbx: null, pendingDbx: null, pendingPeer: null };
+const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false, argon: false, sk: null, usePass: false, bioTries: 0, unsynced: false, syncing: false, syncTimer: null, dbx: null, pendingDbx: null, pendingPeer: null, backupDirty: false, backupTimer: null, backingUp: false };
 const E = { note: null, savedKey: null, savedJSON: null, isNew: false, timer: null, chain: Promise.resolve(), mode: 'edit' };
 const contentKey = n => JSON.stringify({ ...n, updated: 0 });
 const DEVICE = (() => {
@@ -1082,9 +1082,10 @@ const DEVICE = (() => {
   try { let d = localStorage.getItem('vn-device'); if (!d) { d = make(); localStorage.setItem('vn-device', d); } return d; } catch (e) { return make(); }
 })();
 const ctx = () => ({ store: Store, vault: S.vault, session: S.session, device: DEVICE, saveVault: () => Store.putVault(S.vault) });
-const sput = rec => { S.unsynced = true; return Sync.put(ctx(), rec); };
-const stomb = ids => { S.unsynced = true; return Sync.tomb(ctx(), ids); };
-const touchMeta = async () => { S.unsynced = true; await Sync.touchMeta(ctx()); queueSync(1500); };
+const changed = () => { S.unsynced = true; S.backupDirty = true; queueBackup(8000); };
+const sput = rec => { changed(); return Sync.put(ctx(), rec); };
+const stomb = ids => { changed(); return Sync.tomb(ctx(), ids); };
+const touchMeta = async () => { changed(); await Sync.touchMeta(ctx()); queueSync(1500); };
 
 function strength(p) {
   const low = p.toLowerCase();
@@ -1192,10 +1193,13 @@ async function enterVault(vault, session, sk) {
   }
   await loadNotes(true); S.view = 'app'; render();
   queueSync(300);
+  if (vault.autoBackup) { vault.autoBackup.need = (await Backup.permission(vault.autoBackup.dir, false)) !== 'granted'; showBackup(); S.backupDirty = true; queueBackup(2500); }
   if (S.pendingPeer && S.pendingPeer.vaultId === vault.id) { const p = S.pendingPeer; S.pendingPeer = null; runPeer(p.link, p.hello); }
 }
 async function lock(opts = {}) {
   if (S.session) await saveCurrent();
+  clearTimeout(S.backupTimer);
+  if (S.session && S.backupDirty && S.vault.autoBackup) await Promise.race([runBackup(false), new Promise(r => setTimeout(r, 4000))]);    // leave the backup file current
   $('#modal-root').replaceChildren();
   clearTimeout(S.syncTimer); S.dbx = null;
   VN.closeSession(S.session); S.session = null; S.sk = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
@@ -1237,7 +1241,7 @@ function render() {
   const app = $('#app');
   const views = { picker: viewPicker, create: viewCreate, recovery: viewRecovery, unlock: viewUnlock, pin: viewPin, app: viewApp };
   app.replaceChildren(views[S.view]());
-  if (S.view === 'app') { renderNav(); renderList(); renderEditor(); showSync(); }
+  if (S.view === 'app') { renderNav(); renderList(); renderEditor(); showSync(); showBackup(); }
 }
 function busy(btn, label, fn) {
   return async e => {
@@ -1402,6 +1406,7 @@ function viewApp() {
       h('input', { type: 'search', id: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', value: S.q, oninput: e => { S.q = e.target.value; renderList(); } }),
       h('button', { class: 'btn primary', id: 'new-note', onclick: newNote }, 'New note'),
       h('button', { class: 'btn small', id: 'sync-btn', hidden: true, title: 'Sync now', onclick: () => syncNow(true) }, 'Sync'),
+      h('button', { class: 'btn small danger', id: 'backup-btn', hidden: true, onclick: resumeBackup }, 'Resume backup'),
       h('button', { class: 'btn', id: 'settings', onclick: openSettings }, 'Settings'),
       h('button', { class: 'btn', id: 'lock', onclick: () => lock() }, 'Lock')),
     h('div', { class: 'panes' }, h('nav', { class: 'nav', id: 'nav', 'aria-label': 'Folders and tags' }), h('div', { class: 'list', id: 'list' }), h('section', { class: 'editor', id: 'editor' })));
@@ -1633,6 +1638,14 @@ async function openSettings() {
         h('div', { class: 'row' }, b('peer', 'Sync with another device'))),
       h('h3', { text: 'Recovery and backup' }),
       h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('export', 'Export backup package')),
+      !Backup.supported() ? h('p', { class: 'small muted', id: 'set-abstate', text: 'Keeping a backup file up to date automatically needs Chrome or Edge on a computer. On this device, use Export.' })
+        : v.autoBackup ? h('div', { class: 'stack', style: 'gap:.4rem' },
+            h('p', { class: 'small ' + (v.autoBackup.err || v.autoBackup.need ? 'bad' : 'muted'), id: 'set-abstate', text: 'Automatic backup file "' + v.autoBackup.file + '" in the folder "' + v.autoBackup.dir.name + '". ' +
+              (v.autoBackup.need ? 'The browser needs your permission again; press "Back up now".' : v.autoBackup.err ? 'Problem: ' + v.autoBackup.err : v.autoBackup.last ? 'Last written ' + fmtDate(v.autoBackup.last) + '.' : 'Not written yet.') }),
+            h('div', { class: 'row' }, b('abnow', 'Back up now'), b('abdir', 'Change folder'), b('aboff', 'Turn off automatic backup')))
+        : h('div', { class: 'stack', style: 'gap:.4rem' },
+            h('p', { class: 'small muted', id: 'set-abstate', text: 'Keep a backup file up to date in a folder you choose. It is rewritten a few seconds after every change and holds the same encrypted contents as an exported package. A folder inside Dropbox, OneDrive or iCloud Drive carries it off this computer too.' }),
+            h('div', { class: 'row' }, b('abdir', 'Choose a backup folder'))),
       h('h3', { text: 'Vault' }),
       h('div', { class: 'row' }, b('rename', 'Rename'), b('delete', 'Delete vault', 'danger')),
       h('p', { class: 'small muted', text: est }),
@@ -1674,6 +1687,16 @@ async function openSettings() {
     v.header = await VN.changePassphrase({ ...v, sk: S.sk }, S.session, np); await Store.putVault(v); await touchMeta();
     return toast('Passphrase changed. Export a fresh backup package now.');
   }
+  if (act === 'abdir') {
+    let dir;
+    try { dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'vault-notes-backup' }); }
+    catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
+    v.autoBackup = { dir, file: 'vault-notes-' + slug(v.name) + '-backup.json', last: 0, day: '', err: '', need: false };
+    await Store.putVault(v); S.backupDirty = true;
+    return (await runBackup(true)) ? toast('Backup file written to "' + dir.name + '". It will be kept up to date from now on.') : undefined;
+  }
+  if (act === 'abnow') return resumeBackup();
+  if (act === 'aboff') { delete v.autoBackup; await Store.putVault(v); showBackup(); return toast('Automatic backup turned off. The file already written is left where it is.'); }
   if (act === 'syncnow') return syncNow(true);
   if (act === 'peer') { await saveCurrent(); const link = await pairDialog(); return link ? runPeer(link) : undefined; }
   if (act === 'dbxon') return connectDropbox(v);
@@ -1821,6 +1844,56 @@ async function removeFromPicker(v) {
   S.vaults = await Store.vaults(); render(); toast('"' + v.name + '" was deleted from this device.');
 }
 
+// ---------- automatic backup file (Chrome and Edge on a computer) ----------
+// Keeps one ordinary backup package up to date in a folder the user picked, plus the previous day's copy.
+const Backup = {
+  supported: () => typeof window.showDirectoryPicker === 'function',
+  async permission(dir, ask) {
+    try { const o = { mode: 'readwrite' }; let p = await dir.queryPermission(o); if (p !== 'granted' && ask) p = await dir.requestPermission(o); return p; } catch (e) { return 'denied'; }
+  },
+  async write(v) {
+    const ab = v.autoBackup, today = new Date().toISOString().slice(0, 10);
+    const text = VN.makePackage([VN.packVault(v, await Store.allItems(v.id))]);
+    if (ab.day !== today) {                 // first write of the day: yesterday's file becomes the "previous" copy
+      try {
+        const old = await (await ab.dir.getFileHandle(ab.file)).getFile();
+        if (old.size) { const w = await (await ab.dir.getFileHandle(ab.file.replace(/\.json$/, '-previous.json'), { create: true })).createWritable(); await w.write(old); await w.close(); }
+      } catch (e) {}                        // no earlier file yet
+    }
+    const w = await (await ab.dir.getFileHandle(ab.file, { create: true })).createWritable();   // the browser swaps the finished file in only on close
+    await w.write(text); await w.close();
+    ab.day = today; ab.last = Date.now();
+  },
+};
+function showBackup() {
+  const b = $('#backup-btn'); if (!b || !S.vault) return;
+  const ab = S.vault.autoBackup; b.hidden = !(ab && (ab.need || ab.err));
+  if (ab) { b.textContent = ab.need ? 'Resume backup' : 'Backup problem'; b.title = ab.need ? 'The browser needs your permission to keep writing the backup file.' : ab.err || ''; }
+}
+function queueBackup(ms) {
+  if (!S.session || !S.vault.autoBackup) return;
+  clearTimeout(S.backupTimer); S.backupTimer = setTimeout(() => runBackup(false), ms);
+}
+async function runBackup(manual) {
+  const v = S.vault, ab = v && v.autoBackup;
+  if (!ab || S.backingUp) return false;
+  S.backingUp = true; let ok = false;
+  try {
+    if (manual) await saveCurrent();
+    ab.need = (await Backup.permission(ab.dir, manual)) !== 'granted';
+    if (!ab.need) { S.backupDirty = false; await Backup.write(v); ab.err = ''; v.settings = { ...v.settings, lastExport: Date.now() }; ok = true; }
+    else if (manual) toast('The browser did not give permission to write to that folder.');
+  } catch (e) {
+    S.backupDirty = true; ab.err = e && e.name === 'NotFoundError' ? 'the folder can no longer be found' : (e && e.message) || 'the file could not be written';
+    if (manual) toast('The backup file could not be written: ' + ab.err + '.');
+  } finally {
+    S.backingUp = false; try { await Store.putVault(v); } catch (e) {}
+    if (S.vault === v) showBackup();
+  }
+  return ok;
+}
+async function resumeBackup() { S.backupDirty = true; if (await runBackup(true)) toast('Backup file is up to date.'); }
+
 // ---------- sync ----------
 function showSync() {
   const b = $('#sync-btn'); if (!b || !S.vault) return;
@@ -1854,6 +1927,7 @@ async function afterPull(st) {
     }
   }
   renderNav(); renderList();
+  S.backupDirty = true; queueBackup(3000);
 }
 async function syncNow(manual) {
   const v = S.vault, session = S.session;
