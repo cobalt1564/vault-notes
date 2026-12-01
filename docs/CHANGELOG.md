@@ -4,7 +4,16 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.19.0.
+**Release status:** the live web app is at 0.20.0. The relay features are built in but switched off until a relay address is set.
+
+## 0.20.0 (1 Dec 2026) Short codes and remembered devices through a relay
+- A small relay service (the `relay` folder, for Vercel) lets devices that do not share a Dropbox find each other.
+- **Short code:** one device shows four words, the other types them, and they connect. The code works once and lasts 5 minutes.
+- **Remembered devices:** after a verified connection the two devices agree a secret and remember each other by name. From then on they show as "Here now" in the Send tab and connect with one tap, and an accidental drop reconnects by itself.
+- The relay only holds small encrypted notes for a few minutes. It cannot read them, and files and text never pass through it. It does see the network addresses of the devices that use it.
+- The relay's address is fixed into the app when it is built, so the page's security policy allows that address and no other. Until an address is set, none of this appears and nothing is sent anywhere.
+- Devices still need to be on the same network and have the Send tab open together. Dropbox meeting and long codes keep working as before.
+- Tested with the relay code running locally against a stand-in for its storage; not yet run on Vercel.
 
 ## 0.19.0 (1 Dec 2026) Connect devices through Dropbox, with no code
 - The Send tab lists your other devices when a vault that syncs with Dropbox is unlocked. Tap one to connect; no pairing code is exchanged by hand.
