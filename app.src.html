@@ -148,12 +148,15 @@ details>.stack{margin-top:.7rem}
 /*__CORE__*/
 </script>
 <script>
+/*__MODULES__*/
+</script>
+<script>
 /* Argon2id: hash-wasm 4.12.0 (MIT), bundled so nothing is fetched at run time */
 /*__ARGON__*/
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.4.3';
+const APP_VERSION = '0.5.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -230,14 +233,21 @@ const Store = (() => {
   async function init() {
     try {
       db = await new Promise((res, rej) => {
-        const r = indexedDB.open('vaultnotes', 1);
-        r.onupgradeneeded = () => {
-          const d = r.result; d.createObjectStore('vaults', { keyPath: 'id' });
-          const it = d.createObjectStore('items', { keyPath: 'id' });
-          it.createIndex('vt', ['vaultId', 'type']); it.createIndex('ref', 'ref');
+        const r = indexedDB.open('vaultnotes', 2);
+        r.onupgradeneeded = e => {
+          const d = r.result; let it;
+          if (e.oldVersion < 1) {
+            d.createObjectStore('vaults', { keyPath: 'id' });
+            it = d.createObjectStore('items', { keyPath: 'id' });
+            it.createIndex('vt', ['vaultId', 'type']); it.createIndex('ref', 'ref');
+          } else it = r.transaction.objectStore('items');
+          if (e.oldVersion < 2) it.createIndex('sync', ['vaultId', 'mt', 'dv', 'type']);     // lists change stamps without loading contents
         };
-        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error('blocked'));
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+        // an older copy of the app is open in another tab: wait for it instead of giving up on storage
+        r.onblocked = () => toast('Close any other open tabs of Vault Notes so this one can finish updating.');
       });
+      db.onversionchange = () => { db.close(); toast('Vault Notes was updated in another tab. Reload this one.'); };
       await rq(db.transaction('vaults').objectStore('vaults').count());
       return true;
     } catch (e) { db = null; mem = { vaults: new Map(), items: new Map() }; return false; }
@@ -258,6 +268,15 @@ const Store = (() => {
     allItems: async vid => db ? rq(db.transaction('items').objectStore('items').index('vt').getAll(range(vid))) : [...mem.items.values()].filter(r => r.vaultId === vid),
     byRef: async ref => db ? rq(db.transaction('items').objectStore('items').index('ref').getAll(ref)) : [...mem.items.values()].filter(r => r.ref === ref),
     get: async id => db ? rq(db.transaction('items').objectStore('items').get(id)) : mem.items.get(id),
+    ids: async (vid, type) => db ? rq(db.transaction('items').objectStore('items').index('vt').getAllKeys([vid, type])) : [...mem.items.values()].filter(r => r.vaultId === vid && r.type === type).map(r => r.id),
+    manifest: vid => {
+      if (!db) return Promise.resolve([...mem.items.values()].filter(r => r.vaultId === vid && r.mt !== undefined).map(r => ({ id: r.id, mt: r.mt, dv: r.dv, type: r.type })));
+      return new Promise((res, rej) => {
+        const out = [], c = db.transaction('items').objectStore('items').index('sync').openKeyCursor(IDBKeyRange.bound([vid], [vid, []]));
+        c.onerror = () => rej(c.error);
+        c.onsuccess = () => { const k = c.result; if (!k) return res(out); out.push({ id: k.primaryKey, mt: k.key[1], dv: k.key[2], type: k.key[3] }); k.continue(); };
+      });
+    },
     putMany: async recs => { if (!db) { for (const r of recs) mem.items.set(r.id, r); return; } const tx = db.transaction('items', 'readwrite'); for (const r of recs) tx.objectStore('items').put(r); return done(tx); },
     delMany: async ids => { if (!db) { for (const i of ids) mem.items.delete(i); return; } const tx = db.transaction('items', 'readwrite'); for (const i of ids) tx.objectStore('items').delete(i); return done(tx); },
   };
@@ -310,9 +329,17 @@ const Bio = {
 };
 
 // ---------- state ----------
-const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false, argon: false, sk: null, usePass: false, bioTries: 0 };
+const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false, argon: false, sk: null, usePass: false, bioTries: 0, unsynced: false, syncing: false, syncTimer: null, dbx: null, pendingDbx: null };
 const E = { note: null, savedKey: null, savedJSON: null, isNew: false, timer: null, chain: Promise.resolve(), mode: 'edit' };
 const contentKey = n => JSON.stringify({ ...n, updated: 0 });
+const DEVICE = (() => {
+  const make = () => [...VN.rand(6)].map(x => x.toString(16).padStart(2, '0')).join('');
+  try { let d = localStorage.getItem('vn-device'); if (!d) { d = make(); localStorage.setItem('vn-device', d); } return d; } catch (e) { return make(); }
+})();
+const ctx = () => ({ store: Store, vault: S.vault, session: S.session, device: DEVICE, saveVault: () => Store.putVault(S.vault) });
+const sput = rec => { S.unsynced = true; return Sync.put(ctx(), rec); };
+const stomb = ids => { S.unsynced = true; return Sync.tomb(ctx(), ids); };
+const touchMeta = async () => { S.unsynced = true; await Sync.touchMeta(ctx()); queueSync(1500); };
 
 function strength(p) {
   const low = p.toLowerCase();
@@ -339,7 +366,7 @@ async function initArgon() {
 }
 function recoverySheet(v) {
   return ['VAULT NOTES RECOVERY SHEET', '==========================', '', 'Vault name:  ' + v.name, 'Created:     ' + new Date(v.created).toDateString(), '',
-    'Secret Key:  ' + (S.sk || v.sk), '', v.hint ? 'Hint:        ' + v.hint : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
+    'Secret Key:  ' + (S.sk || v.sk), '', v.hint ? 'Hint:        ' + v.hint : null, v.dropboxKey ? 'Dropbox app key: ' + v.dropboxKey + '   (needed to connect a new device to Dropbox sync)' : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
     'TO OPEN THIS VAULT ON A NEW DEVICE', '1. Open the Vault Notes app (a single HTML file) in any modern browser.',
     '2. Choose "Import package" and pick the backup file for this vault.', '3. Enter the Secret Key above and the passphrase.', '',
     'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
@@ -348,12 +375,12 @@ function recoverySheet(v) {
 
 // ---------- vault data operations ----------
 async function persistNote(n) {
-  await Store.put({ id: n.id, vaultId: S.vault.id, type: 'note', ref: '', ...(await VN.sealJSON(S.session, n.id, 'note', n)) });
+  await sput({ id: n.id, type: 'note', ref: '', ...(await VN.sealJSON(S.session, n.id, 'note', n)) });
 }
 async function loadVersions(noteId) {
   const out = [];
   for (const r of (await Store.byRef(noteId)).filter(r => r.type === 'ver')) {
-    try { const v = await VN.openJSON(S.session, r); out.push({ id: r.id, at: v.at, note: v.note }); } catch (e) {}
+    try { const v = await VN.openJSON(S.session, r); out.push({ id: r.id, at: v.at, note: v.note, conflict: !!v.conflict }); } catch (e) {}
   }
   return out.sort((a, b) => b.at - a.at);
 }
@@ -363,26 +390,26 @@ async function gcBlobs(noteId, vers) {
   for (const a of (cur ? cur.atts : [])) keep.add(a.id);
   for (const v of vers) for (const a of (v.note.atts || [])) keep.add(a.id);
   const dead = (await Store.byRef(noteId)).filter(r => r.type === 'blob' && !keep.has(r.id)).map(r => r.id);
-  if (dead.length) await Store.delMany(dead);
+  if (dead.length) await stomb(dead);
 }
 async function snapshot(noteId, obj) {
   const id = VN.uuid();
-  await Store.put({ id, vaultId: S.vault.id, type: 'ver', ref: noteId, ...(await VN.sealJSON(S.session, id, 'ver', { at: Date.now(), note: obj })) });
+  await sput({ id, type: 'ver', ref: noteId, ...(await VN.sealJSON(S.session, id, 'ver', { at: Date.now(), note: obj })) });
   const vers = await loadVersions(noteId);
-  if (vers.length > MAX_VERSIONS) { await Store.delMany(vers.slice(MAX_VERSIONS).map(v => v.id)); await gcBlobs(noteId, vers.slice(0, MAX_VERSIONS)); }
+  if (vers.length > MAX_VERSIONS) { await stomb(vers.slice(MAX_VERSIONS).map(v => v.id)); await gcBlobs(noteId, vers.slice(0, MAX_VERSIONS)); }
 }
 async function purgeNote(id) {
-  await Store.delMany([id, ...(await Store.byRef(id)).map(r => r.id)]);
+  await stomb([id, ...(await Store.byRef(id)).map(r => r.id)]);
   S.notes.delete(id); S.lastSnap.delete(id);
 }
-async function loadNotes() {
+async function loadNotes(atUnlock) {
   S.notes.clear(); let broken = 0;
   for (const r of await Store.items(S.vault.id, 'note')) {
     try { const n = await VN.openJSON(S.session, r); S.notes.set(n.id, n); } catch (e) { broken++; }
   }
   const cutoff = Date.now() - TRASH_DAYS * 864e5;
-  for (const n of [...S.notes.values()]) if (n.trashedAt && n.trashedAt < cutoff) await purgeNote(n.id);
-  if (broken) toast(broken + ' item(s) could not be decrypted and were left untouched.');
+  if (atUnlock) for (const n of [...S.notes.values()]) if (n.trashedAt && n.trashedAt < cutoff) await purgeNote(n.id);
+  if (broken && atUnlock) toast(broken + ' item(s) could not be decrypted and were left untouched.');
 }
 async function doSave() {
   const n = E.note; if (!n || !S.session) return;
@@ -393,6 +420,7 @@ async function doSave() {
   const copy = structuredClone(n);
   await persistNote(copy);
   E.isNew = false; E.savedKey = contentKey(copy); E.savedJSON = JSON.stringify(copy); S.notes.set(copy.id, copy);
+  queueSync(4000);
   setStatus(contentKey(n) === E.savedKey ? 'Saved and encrypted' : 'Editing…'); syncCounts(); renderNav(); renderList();
 }
 function saveCurrent() {
@@ -410,12 +438,20 @@ function setStatus(t) { const s = $('#ed-status'); if (s) s.textContent = t; }
 
 async function enterVault(vault, session, sk) {
   S.vault = vault; S.session = session; S.sk = sk || vault.sk; S.filter = { kind: 'all' }; S.q = ''; S.pane = 'list'; S.lastActive = Date.now();
-  E.note = null; E.savedKey = null; E.isNew = false;
-  await loadNotes(); S.view = 'app'; render();
+  E.note = null; E.savedKey = null; E.isNew = false; S.unsynced = true; S.dbx = null;
+  await Sync.migrate(ctx());
+  if (S.pendingDbx && S.pendingDbx.vaultId === vault.id) {       // this vault was just added from Dropbox: keep the connection, encrypted
+    const p = S.pendingDbx; S.pendingDbx = null;
+    vault.sync = { ...(vault.sync || {}), dropbox: { appKey: p.appKey, tok: await VN.sealLocal(session, 'dropbox', p.refresh), last: 0, err: '' } };
+    vault.dropboxKey = p.appKey; await Store.putVault(vault);
+  }
+  await loadNotes(true); S.view = 'app'; render();
+  queueSync(300);
 }
 async function lock(opts = {}) {
   if (S.session) await saveCurrent();
   $('#modal-root').replaceChildren();
+  clearTimeout(S.syncTimer); S.dbx = null;
   VN.closeSession(S.session); S.session = null; S.sk = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
   const pinOK = S.pin && S.vault && S.pin.vaultId === S.vault.id && S.pin.until > Date.now() && !opts.full;
   try { S.vaults = await Store.vaults(); } catch (e) {}
@@ -438,13 +474,13 @@ async function importPackage(file) {
   let added = 0;
   for (const { vault, items } of list) {
     const existing = S.vaults.find(v => v.id === vault.id);
-    if (!existing) { await Store.putVault({ ...vault, sk: null, settings: { autoLock: 5 } }); await Store.putMany(items); added++; continue; }
+    if (!existing) { await Store.putVault({ ...vault, sk: null, settings: { autoLock: 5 }, fmt: 1 }); await Store.putMany(items); added++; continue; }
     const choice = await modal('"' + existing.name + '" is already on this device', close => h('div', { class: 'stack' },
-      h('p', { text: 'Merge adds the package\'s notes and overwrites any that exist in both. Replace discards what is on this device for this vault.' }),
+      h('p', { text: 'Merge brings in anything newer from the package, including deletions, and keeps whatever is newer on this device. Replace discards what is on this device for this vault.' }),
       h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close('skip') }, 'Skip'),
         h('button', { class: 'btn danger', onclick: () => close('replace') }, 'Replace'), h('button', { class: 'btn primary', onclick: () => close('merge') }, 'Merge'))));
-    if (choice === 'merge') { await Store.putMany(items); added++; }
-    else if (choice === 'replace') { await Store.delVault(vault.id); await Store.putVault({ ...vault, sk: existing.sk, settings: existing.settings, ...(existing.bio ? { bio: existing.bio } : {}) }); await Store.putMany(items); added++; }
+    if (choice === 'merge') { await Sync.importItems(Store, vault.id, items); existing.fmt = 1; if (vault.dropboxKey && !existing.dropboxKey) existing.dropboxKey = vault.dropboxKey; await Store.putVault(existing); added++; }
+    else if (choice === 'replace') { await Store.delVault(vault.id); await Store.putVault({ ...vault, sk: existing.sk, settings: existing.settings, fmt: 1, ...(existing.bio ? { bio: existing.bio } : {}) }); await Store.putMany(items); added++; }
   }
   S.vaults = await Store.vaults(); render();
   toast(added ? added + ' vault(s) imported. Open one with its Secret Key and passphrase.' : 'Nothing was imported.');
@@ -455,7 +491,7 @@ function render() {
   const app = $('#app');
   const views = { picker: viewPicker, create: viewCreate, recovery: viewRecovery, unlock: viewUnlock, pin: viewPin, app: viewApp };
   app.replaceChildren(views[S.view]());
-  if (S.view === 'app') { renderNav(); renderList(); renderEditor(); }
+  if (S.view === 'app') { renderNav(); renderList(); renderEditor(); showSync(); }
 }
 function busy(btn, label, fn) {
   return async e => {
@@ -490,6 +526,7 @@ function viewPicker() {
     h('div', { class: 'row' },
       h('button', { class: 'btn primary', id: 'new-vault', onclick: () => { S.view = 'create'; render(); } }, 'Create a vault'),
       h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Import package'),
+      h('button', { class: 'btn', id: 'add-dropbox', onclick: addFromDropbox }, 'Add from Dropbox'),
       S.vaults.length > 1 && h('button', { class: 'btn', onclick: () => exportVaults(S.vaults) }, 'Export all vaults')),
     fileIn,
     h('p', { class: 'small muted', text: 'A browser can clear stored data. Save a backup package regularly and keep each vault\'s recovery sheet somewhere safe.' }),
@@ -617,6 +654,7 @@ function viewApp() {
       h('span', { class: 'vname', text: S.vault.name }),
       h('input', { type: 'search', id: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', value: S.q, oninput: e => { S.q = e.target.value; renderList(); } }),
       h('button', { class: 'btn primary', id: 'new-note', onclick: newNote }, 'New note'),
+      h('button', { class: 'btn small', id: 'sync-btn', hidden: true, title: 'Sync now', onclick: () => syncNow(true) }, 'Sync'),
       h('button', { class: 'btn', id: 'settings', onclick: openSettings }, 'Settings'),
       h('button', { class: 'btn', id: 'lock', onclick: () => lock() }, 'Lock')),
     h('div', { class: 'panes' }, h('nav', { class: 'nav', id: 'nav', 'aria-label': 'Folders and tags' }), h('div', { class: 'list', id: 'list' }), h('section', { class: 'editor', id: 'editor' })));
@@ -711,7 +749,7 @@ function renderFields(n) {
 }
 async function openAttachment(a) {
   try {
-    const rec = await Store.get(a.id); if (!rec) throw new Error('The file is missing from storage.');
+    const rec = await Store.get(a.id); if (!rec || rec.type !== 'blob') throw new Error('This file is no longer in the vault. It may have been removed on another device.');
     const blob = new Blob([await VN.openItem(S.session, rec)], { type: a.mime });
     const isImg = /^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime);
     const url = isImg ? URL.createObjectURL(blob) : null;
@@ -734,7 +772,7 @@ function renderAtts(n) {
       try {
         setStatus('Encrypting ' + f.name + '…');
         const id = VN.uuid(), bytes = new Uint8Array(await f.arrayBuffer());
-        await Store.put({ id, vaultId: S.vault.id, type: 'blob', ref: n.id, ...(await VN.sealItem(S.session, id, 'blob', bytes)) });
+        await sput({ id, type: 'blob', ref: n.id, ...(await VN.sealItem(S.session, id, 'blob', bytes)) });
         n.atts.push({ id, name: f.name, mime: f.type || 'application/octet-stream', size: f.size });
       } catch (err) { toast('Could not store ' + f.name + '. The device may be out of space.'); }
     }
@@ -787,7 +825,7 @@ async function openHistory(n) {
     const restore = h('button', { class: 'btn primary', id: 'hist-restore', onclick: () => close(sel) }, 'Restore this version');
     const show = () => {
       pre.textContent = (sel.note.title || 'Untitled') + '\n\n' + (sel.note.body || '(no text)') + (sel.note.fields.length ? '\n\n' + sel.note.fields.length + ' sensitive field(s)' : '') + (sel.note.atts.length ? '\n' + sel.note.atts.length + ' file(s): ' + sel.note.atts.map(a => a.name).join(', ') : '');
-      list.replaceChildren(...vers.map(v => h('button', { class: 'btn small', 'aria-current': String(v === sel), onclick: () => { sel = v; show(); } }, 'Saved state replaced on ' + fmtDate(v.at))));
+      list.replaceChildren(...vers.map(v => h('button', { class: 'btn small', 'aria-current': String(v === sel), onclick: () => { sel = v; show(); } }, (v.conflict ? 'Changed on another device, kept from ' : 'Saved state replaced on ') + fmtDate(v.at))));
     };
     show();
     return h('div', { class: 'stack' }, list, pre, h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close'), restore));
@@ -835,6 +873,14 @@ async function openSettings() {
       v.header.kdf.alg !== VN.ARGON && h('div', { class: 'stack', style: 'gap:.4rem' },
         h('p', { class: 'small ' + (S.argon ? 'warn' : 'muted'), text: S.argon ? 'This vault uses the older passphrase protection (PBKDF2). Argon2id makes passphrase guessing much more expensive.' : 'This page cannot run Argon2id, so the vault stays on PBKDF2 here.' }),
         S.argon && h('div', { class: 'row' }, b('kdf', 'Upgrade to Argon2id'))),
+      h('h3', { text: 'Sync' }),
+      v.sync && v.sync.dropbox
+        ? h('div', { class: 'stack', style: 'gap:.4rem' },
+            h('p', { class: 'small ' + (v.sync.dropbox.err ? 'bad' : 'muted'), id: 'set-syncstate', text: v.sync.dropbox.err ? 'Dropbox sync problem: ' + v.sync.dropbox.err : v.sync.dropbox.last ? 'Dropbox: last synced ' + fmtDate(v.sync.dropbox.last) + '.' : 'Dropbox is connected. Not synced yet.' }),
+            h('div', { class: 'row' }, b('syncnow', 'Sync now'), b('dbxkey', 'Show Dropbox app key'), b('dbxoff', 'Disconnect Dropbox')))
+        : h('div', { class: 'stack', style: 'gap:.4rem' },
+            h('p', { class: 'small muted', text: 'Sync keeps this vault the same on your devices through a Dropbox folder. Only encrypted data is sent; the passphrase and Secret Key never are.' }),
+            h('div', { class: 'row' }, b('dbxon', 'Connect Dropbox'))),
       h('h3', { text: 'Recovery and backup' }),
       h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('export', 'Export backup package')),
       h('h3', { text: 'Vault' }),
@@ -875,8 +921,17 @@ async function openSettings() {
       return f;
     });
     if (!np) return;
-    v.header = await VN.changePassphrase({ ...v, sk: S.sk }, S.session, np); await Store.putVault(v);
+    v.header = await VN.changePassphrase({ ...v, sk: S.sk }, S.session, np); await Store.putVault(v); await touchMeta();
     return toast('Passphrase changed. Export a fresh backup package now.');
+  }
+  if (act === 'syncnow') return syncNow(true);
+  if (act === 'dbxon') return connectDropbox(v);
+  if (act === 'dbxkey') return modal('Dropbox app key', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'dbx-key-val', text: v.sync.dropbox.appKey }),
+    h('p', { class: 'small muted', text: 'Needed when you connect another device. It is also printed on this vault\'s recovery sheet and carried in backup packages. It is not a password.' }),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(v.sync.dropbox.appKey, 'App key copied') }, 'Copy'), h('button', { class: 'btn primary', onclick: () => close() }, 'Done'))));
+  if (act === 'dbxoff') {
+    if (!await confirmBox('Disconnect Dropbox?', 'This device stops syncing this vault. The notes stay here, and the encrypted copy in your Dropbox folder is left as it is.', 'Disconnect', true)) return;
+    delete v.sync.dropbox; if (v.sync.base) delete v.sync.base.dropbox; S.dbx = null; await Store.putVault(v); showSync(); return toast('Dropbox disconnected on this device.');
   }
   if (act === 'kdf') {
     if (!await warnBox('Upgrade this vault to Argon2id?', [
@@ -886,7 +941,7 @@ async function openSettings() {
       'Backup packages saved earlier keep the old protection, so export a fresh package afterwards.'], 'Continue')) return;
     const cur = await verifyPassphrase('Enter the passphrase', 'Needed to re-lock the vault with Argon2id.'); if (!cur) return;
     toast('Upgrading…');
-    v.header = await VN.upgradeKdf({ ...v, sk: S.sk }, S.session, cur); await Store.putVault(v);
+    v.header = await VN.upgradeKdf({ ...v, sk: S.sk }, S.session, cur); await Store.putVault(v); await touchMeta();
     return toast('Upgraded to Argon2id. Export a fresh backup package now.');
   }
   if (act === 'bio') {
@@ -947,7 +1002,7 @@ async function openSettings() {
       return f;
     });
     if (!ht) return;
-    v.hint = ht.text; await Store.putVault(v); return toast(ht.text ? 'Hint saved.' : 'Hint removed.');
+    v.hint = ht.text; await Store.putVault(v); await touchMeta(); return toast(ht.text ? 'Hint saved.' : 'Hint removed.');
   }
   if (act === 'newsk') {
     if (!await warnBox('Change the Secret Key?', [
@@ -959,7 +1014,7 @@ async function openSettings() {
     const nk = await VN.changeSecretKey({ ...v, sk: S.sk }, S.session, cur);
     const wasStrict = v.bio && v.bio.mode === 'bio+pass';
     if (wasStrict) delete v.bio;       // the old key was the one locked behind biometrics
-    v.header = nk.header; v.sk = nk.sk; S.sk = nk.sk; await Store.putVault(v);
+    v.header = nk.header; v.sk = nk.sk; S.sk = nk.sk; await Store.putVault(v); await touchMeta();
     if (wasStrict) toast('Biometric unlock was turned off because it guarded the old key. Set it up again in Settings.');
     return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: v.sk }),
       h('div', { class: 'notice', text: 'Save this now and destroy the old recovery sheet. Backup packages made before this moment still need the old key, so export a fresh package too.' }),
@@ -983,7 +1038,7 @@ async function openSettings() {
       return f;
     });
     if (!nm) return;
-    v.name = nm; await Store.putVault(v); const el = document.querySelector('.vname'); if (el) el.textContent = nm; return;
+    v.name = nm; await Store.putVault(v); await touchMeta(); const el = document.querySelector('.vname'); if (el) el.textContent = nm; return;
   }
   if (act === 'delete') {
     if (!await confirmDeleteVault(v)) return;
@@ -1015,10 +1070,139 @@ async function removeFromPicker(v) {
   S.vaults = await Store.vaults(); render(); toast('"' + v.name + '" was deleted from this device.');
 }
 
+// ---------- sync ----------
+function showSync() {
+  const b = $('#sync-btn'); if (!b || !S.vault) return;
+  const d = S.vault.sync && S.vault.sync.dropbox;
+  b.hidden = !d; if (!d) return;
+  b.textContent = S.syncing ? 'Syncing…' : d.err ? 'Sync problem' : d.last ? 'Synced' : 'Sync';
+  b.classList.toggle('danger', !!d.err && !S.syncing);
+  b.title = d.err || (d.last ? 'Last synced ' + fmtDate(d.last) + '. Tap to sync now.' : 'Tap to sync now.');
+}
+function queueSync(ms) {
+  if (!S.session || !(S.vault.sync && S.vault.sync.dropbox)) return;
+  clearTimeout(S.syncTimer); S.syncTimer = setTimeout(() => syncNow(false), ms);
+}
+async function dropboxClient() {
+  const d = S.vault.sync.dropbox;
+  if (!S.dbx || S.dbx.vaultId !== S.vault.id) S.dbx = { vaultId: S.vault.id, client: Dropbox.client(d.appKey, await VN.openLocal(S.session, 'dropbox', d.tok)) };
+  return S.dbx.client;
+}
+// After another device's changes arrive: refresh what is on screen without disturbing typing.
+async function afterPull(st) {
+  const openId = E.note && E.note.id, dirty = !!E.note && contentKey(E.note) !== E.savedKey;
+  await loadNotes(false);
+  if (st.metaChanged) { const el = document.querySelector('.vname'); if (el) el.textContent = S.vault.name; }
+  if (openId && !E.isNew) {
+    const cur = S.notes.get(openId);
+    if (!cur) { if (!dirty) { E.note = null; S.pane = 'list'; const sh = $('#shell'); if (sh) sh.dataset.pane = 'list'; renderEditor(); toast('The note you had open was deleted on another device.'); } }
+    else if (st.changedIds.includes(openId)) {
+      E.savedKey = contentKey(cur); E.savedJSON = JSON.stringify(cur);
+      if (!dirty) { E.note = structuredClone(cur); renderEditor(); }
+      else S.lastSnap.delete(openId);          // you kept typing: the other device's text goes into History on your next save
+    }
+  }
+  renderNav(); renderList();
+}
+async function syncNow(manual) {
+  const v = S.vault, session = S.session;
+  if (!session || !(v.sync && v.sync.dropbox)) return;
+  if (S.syncing) { if (manual) toast('Already syncing.'); return; }
+  S.syncing = true; showSync();
+  const d = v.sync.dropbox;
+  try {
+    await saveCurrent();
+    const remote = (await dropboxClient()).remote(v.id);
+    // cheap check first: if nothing changed here and the folder is as we left it, there is nothing to do
+    const rev = await remote.peekRev();
+    let st = { pulled: 0, pushed: 0, conflicts: 0, rejected: 0, removed: 0, changedIds: [] };
+    if (S.unsynced || !rev || rev !== d.rev) {
+      S.unsynced = false;
+      try { st = await Sync.runFiles({ store: Store, vault: v, session, device: DEVICE, saveVault: () => Store.putVault(v) }, remote, 'dropbox'); }
+      catch (e) { S.unsynced = true; throw e; }
+      d.rev = await remote.peekRev();
+    }
+    d.last = Date.now(); d.err = ''; await Store.putVault(v);
+    if (S.session === session && (st.pulled || st.conflicts || st.metaChanged)) await afterPull(st);
+    if (manual) toast(st.pulled || st.pushed ? 'Synced: ' + st.pulled + ' received, ' + st.pushed + ' sent' + (st.conflicts ? ', ' + st.conflicts + ' kept in History' : '') + '.' : 'Already up to date.');
+    if (st.rejected) toast(st.rejected + ' item(s) in the Dropbox folder failed their integrity check and were ignored.');
+  } catch (e) {
+    d.err = (e && e.message) || 'Sync failed.'; try { await Store.putVault(v); } catch (x) {}
+    if (manual) toast(d.err);
+  } finally {
+    S.syncing = false; if (S.session === session) { showSync(); if (S.unsynced && !d.err) queueSync(3000); }
+  }
+}
+// Sign in to Dropbox with the "copy this code" flow. Resolves to { appKey, refresh, first } or undefined.
+function dropboxSignIn(suggestedKey) {
+  return modal('Connect Dropbox', close => {
+    let pending = null, savedKey = suggestedKey || ''; try { savedKey = savedKey || localStorage.getItem('vn-dbx-key') || ''; } catch (e) {}
+    const key = h('input', { id: 'dbx-key', class: 'mono', value: savedKey, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'e.g. a1b2c3d4e5f6g7h' });
+    const link = h('a', { class: 'btn', id: 'dbx-open', target: '_blank', rel: 'noopener', href: '#' }, 'Open Dropbox to approve');
+    const code = h('input', { id: 'dbx-code', class: 'mono', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+    const go = h('button', { class: 'btn primary', type: 'submit', id: 'dbx-go' }, 'Connect');
+    const prep = async () => { const k = key.value.trim(); if (!/^[a-z0-9]{8,40}$/i.test(k)) { pending = null; link.href = '#'; return; } pending = { key: k, ...(await Dropbox.begin(k)) }; link.href = pending.url; };
+    key.addEventListener('input', prep); prep();
+    link.addEventListener('click', e => { if (!pending) { e.preventDefault(); toast('Enter the app key first.'); } });
+    const f = h('form', { class: 'stack' },
+      h('label', {}, '1. Dropbox app key', key),
+      h('details', {}, h('summary', { text: 'How to get an app key (one time)' }), h('div', { class: 'stack small', style: 'gap:.3rem' },
+        h('p', { text: 'At dropbox.com/developers/apps choose Create app, then Scoped access, then App folder, and name it.' }),
+        h('p', { text: 'On its Permissions tab tick files.metadata.read, files.content.read and files.content.write, and press Submit.' }),
+        h('p', { text: 'The App key is on the Settings tab. Leave the App secret alone; it is never used here.' }))),
+      h('div', {}, h('div', { class: 'small muted', text: '2. Approve access on Dropbox, then copy the code it shows' }), link),
+      h('label', {}, '3. Paste the code from Dropbox', code),
+      h('p', { class: 'small muted', text: 'The app can only reach its own folder in your Dropbox, and only encrypted data is stored there.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
+    f.addEventListener('submit', busy(go, 'Connecting…', async () => {
+      if (!pending) throw new Error('Enter the app key first.');
+      if (!code.value.trim()) throw new Error('Paste the code Dropbox showed you.');
+      const first = await Dropbox.finish(pending.key, pending.verifier, code.value);
+      if (!first.refresh_token) throw new Error('Dropbox did not provide a lasting sign-in. Try again from step 2.');
+      try { localStorage.setItem('vn-dbx-key', pending.key); } catch (e) {}
+      close({ appKey: pending.key, refresh: first.refresh_token, first });
+    }));
+    return f;
+  });
+}
+async function connectDropbox(v) {
+  const r = await dropboxSignIn(v.dropboxKey); if (!r) return;
+  v.sync = { ...(v.sync || {}), dropbox: { appKey: r.appKey, tok: await VN.sealLocal(S.session, 'dropbox', r.refresh), last: 0, err: '' } };
+  v.dropboxKey = r.appKey; await Store.putVault(v);
+  S.dbx = { vaultId: v.id, client: Dropbox.client(r.appKey, r.refresh, r.first) }; S.unsynced = true;
+  showSync(); toast('Dropbox connected. Syncing…'); await syncNow(true);
+}
+// From the first screen: bring a vault that already syncs to Dropbox onto this device.
+async function addFromDropbox() {
+  const r = await dropboxSignIn(); if (!r) return;
+  const client = Dropbox.client(r.appKey, r.refresh, r.first);
+  let found = [];
+  try {
+    for (const name of await client.folders()) {
+      if (S.vaults.some(v => v.id === name)) continue;
+      const { index } = await client.remote(name).readIndex();
+      if (index && index.format === 'vaultnotes-sync' && index.vaultId === name && index.meta) found.push({ id: name, meta: index.meta });
+    }
+  } catch (e) { return toast(e.message); }
+  if (!found.length) return toast('No vaults were found in that Dropbox folder that are not already on this device.');
+  const pick = found.length === 1 ? found[0] : await modal('Which vault?', close => h('div', { class: 'stack' },
+    found.map(f => h('button', { class: 'btn', onclick: () => close(f) }, String(f.meta.name || 'Unnamed vault'))),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Cancel'))));
+  if (!pick) return;
+  let rec; try { rec = VN.metaIn(pick.id, pick.meta); } catch (e) { return toast('That folder could not be read as a vault.'); }
+  const vault = { ...rec, sk: null, settings: { autoLock: 5 }, fmt: 2, dropboxKey: r.appKey };
+  await Store.putVault(vault); S.vaults = await Store.vaults();
+  S.pendingDbx = { vaultId: vault.id, appKey: r.appKey, refresh: r.refresh };
+  S.vault = S.vaults.find(x => x.id === vault.id); S.askSK = false; S.view = 'unlock'; render();
+  toast('Found "' + vault.name + '". Enter its Secret Key and passphrase to finish.');
+}
+
 // ---------- start ----------
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { S.lastActive = Date.now(); }, true);
 addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && S.session) { e.preventDefault(); saveCurrent(); } });
-document.addEventListener('visibilitychange', () => { if (document.hidden && S.session) saveCurrent(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && S.session) saveCurrent(); else if (S.session) queueSync(500); });
+addEventListener('online', () => queueSync(500));
+setInterval(() => { if (S.session && !document.hidden) queueSync(0); }, 60000);
 setInterval(() => {
   if (S.session && Date.now() - S.lastActive > ((S.vault.settings && S.vault.settings.autoLock) || 5) * 60e3) lock({ reason: 'Locked after a period of no activity.' });
 }, 5000);

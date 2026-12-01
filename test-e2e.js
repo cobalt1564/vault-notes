@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.4.3'));
+  assert((await page.textContent('body')).includes('v0.5.0'));
   await shot('1-picker-empty');
 
   // create: weak passphrase refused, hint containing passphrase refused
@@ -62,7 +62,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   }, [TITLE, 'ZEBRAQUARTZ', 'SECRETLINE', 'ACCT-99887766', 'Home/Bills', 'boiler', 'receipt.png', 'PDFMARKERTEXT', PASS]);
   assert.deepStrictEqual(leak.found, [], 'plaintext found in storage: ' + leak.found);
   assert.deepStrictEqual(leak.types, ['blob', 'blob', 'note']);
-  assert.deepStrictEqual(leak.keys, ['ct', 'id', 'iv', 'ref', 'type', 'vaultId', 'wk']);
+  assert.deepStrictEqual(leak.keys, ['ct', 'dv', 'id', 'iv', 'mt', 'ref', 'sig', 'type', 'vaultId', 'wk']);
   step('storage holds only ciphertext (title, body, tags, folder, field, file names, file contents all absent)');
 
   // pretend the note was last touched a while ago, so the next change keeps a version
@@ -215,8 +215,8 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   await page.click('#list .item'); await page.click('#ed-trash'); await page.click('#nav >> text=Trash'); await page.click('#list .item');
   await page.click('#ed-purge'); await page.click('.modal .btn.danger');
   await page.waitForFunction(() => document.querySelector('#list .empty'));
-  const left = await page.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('vaultnotes'); q.onsuccess = () => r(q.result); }); return new Promise(r => { const q = db.transaction('items').objectStore('items').count(); q.onsuccess = () => r(q.result); }); });
-  assert.strictEqual(left, 0, 'items left after purge: ' + left);
+  const left = await page.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('vaultnotes'); q.onsuccess = () => r(q.result); }); return new Promise(r => { const q = db.transaction('items').objectStore('items').getAll(); q.onsuccess = () => r(q.result.map(i => i.type + (i.ct ? '+content' : ''))); }); });
+  assert(left.length >= 3 && left.every(t => t === 'tomb'), 'only content-free deletion markers remain after purge: ' + left);
   step('permanent delete removes the note, its files and its history');
 
   // desktop layout

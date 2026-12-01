@@ -260,6 +260,7 @@ const VN = (() => {
   function packVault(vault, items) {
     const p = { id: vault.id, name: vault.name, created: vault.created, hint: vault.hint || '', header: headerOut(vault.header), items: items.map(r => itemOut(r)) };
     if (vault.meta && vault.meta.sig) p.meta = { mt: vault.meta.mt, dv: vault.meta.dv, sig: b64(vault.meta.sig) };
+    if (vault.dropboxKey) p.dropboxKey = vault.dropboxKey;
     return p;
   }
   function makePackage(packed) {
@@ -274,6 +275,7 @@ const VN = (() => {
       vault: {
         id: v.id, name: v.name, created: v.created, hint: typeof v.hint === 'string' ? v.hint.slice(0, 120) : '', header: headerIn(v.header),
         ...(v.meta ? { meta: { mt: v.meta.mt, dv: v.meta.dv, sig: unb64(v.meta.sig) } } : {}),
+        ...(typeof v.dropboxKey === 'string' ? { dropboxKey: v.dropboxKey.replace(/[^a-z0-9]/gi, '').slice(0, 40) } : {}),
       },
       items: v.items.map(r => itemIn(r, v.id)),
     }));
