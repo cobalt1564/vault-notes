@@ -76,14 +76,14 @@ const Sync = (() => {
       lm.set(id, ver); stats.conflicts++;
     };
     for (const r of entries) {
-      if (!(r.mt > 0) || !r.dv || !r.sig) { stats.rejected++; continue; }
+      if (!(r.mt > 0) || !r.dv) { stats.rejected++; continue; }
       const l = lm.get(r.id);
       if (l && l.mt === r.mt && String(l.dv) === String(r.dv)) continue;
       const localChanged = !!l && (!base || base[r.id] !== keyOf(l)), remoteChanged = !base || base[r.id] !== keyOf(r);
       const remoteWins = !l || newer(r, l);
       const clash = !!l && l.type === 'note' && r.type === 'note' && localChanged && remoteChanged;
       if (!remoteWins && !clash) continue;
-      const full = r.type === 'tomb' || r.ct ? r : await fetchFull(r);
+      const full = r.sig && (r.type === 'tomb' || r.ct) ? r : await fetchFull(r);      // entries may be bare stamps
       if (!full || full.mt !== r.mt || String(full.dv) !== String(r.dv) || !(await VN.verifyItem(session, full))) { stats.rejected++; continue; }
       seen(r.mt);
       if (!remoteWins) { await keepConflict(full); continue; }

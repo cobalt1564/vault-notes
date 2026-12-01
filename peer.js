@@ -1,0 +1,147 @@
+// Device-to-device sync over the local network. Two browsers open a direct, encrypted connection
+// (WebRTC data channel, no relay servers configured) after exchanging two short pairing codes.
+// What travels is the same ciphertext that sits in storage; the merge is the same engine Dropbox uses.
+const Peer = (() => {
+  const te = new TextEncoder(), td = new TextDecoder();
+  const b64url = u8 => VN.b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const unb64url = s => VN.unb64(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function pipe(bytes, stream) {
+    const out = new Response(new Blob([bytes]).stream().pipeThrough(stream));
+    return new Uint8Array(await out.arrayBuffer());
+  }
+  // pairing code = the browser's connection description, compressed. "VN1" marks the format.
+  async function pack(desc) {
+    const raw = te.encode(JSON.stringify({ t: desc.type, s: desc.sdp }));
+    if (typeof CompressionStream === 'undefined') return 'VN0' + b64url(raw);
+    return 'VN1' + b64url(await pipe(raw, new CompressionStream('deflate-raw')));
+  }
+  async function unpack(code) {
+    const c = String(code || '').replace(/\s+/g, '');
+    try {
+      let raw;
+      if (c.startsWith('VN1')) raw = await pipe(unb64url(c.slice(3)), new DecompressionStream('deflate-raw'));
+      else if (c.startsWith('VN0')) raw = unb64url(c.slice(3));
+      else throw 0;
+      const o = JSON.parse(td.decode(raw));
+      if ((o.t !== 'offer' && o.t !== 'answer') || typeof o.s !== 'string') throw 0;
+      return { type: o.t, sdp: o.s };
+    } catch (e) { throw new Error('That is not a Vault Notes pairing code. Scan or paste the whole code.'); }
+  }
+  function gathered(pc) {
+    if (pc.iceGatheringState === 'complete') return Promise.resolve();
+    return Promise.race([sleep(5000), new Promise(r => pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') r(); }))]);
+  }
+  // messages are JSON, split into small frames so every browser accepts them
+  function wrap(pc, ch) {
+    const FRAME = 12000, queues = new Map(), waiters = new Map(), parts = new Map();
+    let dead = null, seq = 0;
+    const fail = why => { if (dead) return; dead = new Error(why); for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); };
+    ch.addEventListener('close', () => fail('The connection to the other device closed.'));
+    ch.addEventListener('error', () => fail('The connection to the other device was lost.'));
+    pc.addEventListener('connectionstatechange', () => { if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) fail('The connection to the other device was lost.'); });
+    ch.addEventListener('message', ev => {
+      const s = String(ev.data), a = s.indexOf(':'), b = s.indexOf(':', a + 1), c = s.indexOf(':', b + 1);
+      const id = s.slice(0, a), i = +s.slice(a + 1, b), n = +s.slice(b + 1, c);
+      const got = parts.get(id) || []; got[i] = s.slice(c + 1); parts.set(id, got);
+      if (got.filter(x => x !== undefined).length < n) return;
+      parts.delete(id);
+      let msg; try { msg = JSON.parse(got.join('')); } catch (e) { return; }
+      if (!msg || typeof msg.t !== 'string') return;
+      const w = waiters.get(msg.t);
+      if (w && w.length) w.shift().res(msg); else { const q = queues.get(msg.t) || []; q.push(msg); queues.set(msg.t, q); }
+    });
+    return {
+      async send(obj) {
+        if (dead) throw dead;
+        const s = JSON.stringify(obj), id = (++seq).toString(36), n = Math.max(1, Math.ceil(s.length / FRAME));
+        for (let i = 0; i < n; i++) {
+          while (ch.bufferedAmount > 1 << 20) { if (dead) throw dead; await sleep(15); }
+          if (ch.readyState !== 'open') throw dead || new Error('The connection to the other device closed.');
+          ch.send(id + ':' + i + ':' + n + ':' + s.slice(i * FRAME, (i + 1) * FRAME));
+        }
+      },
+      next(type) {
+        const q = queues.get(type);
+        if (q && q.length) return Promise.resolve(q.shift());
+        if (dead) return Promise.reject(dead);
+        return new Promise((res, rej) => { const list = waiters.get(type) || []; list.push({ res, rej }); waiters.set(type, list); });
+      },
+      close() { fail('Closed.'); try { ch.close(); } catch (e) {} try { pc.close(); } catch (e) {} },
+    };
+  }
+  const opened = (pc, ch) => new Promise((res, rej) => {
+    if (ch.readyState === 'open') return res(wrap(pc, ch));
+    ch.addEventListener('open', () => res(wrap(pc, ch)));
+    setTimeout(() => rej(new Error('The two devices could not reach each other. Check they are on the same WiFi and that it is not a guest network.')), 45000);
+  });
+  const supported = () => typeof RTCPeerConnection !== 'undefined';
+
+  // first device: makes the invitation
+  async function offer() {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    const ch = pc.createDataChannel('vault-notes', { ordered: true });
+    await pc.setLocalDescription(await pc.createOffer()); await gathered(pc);
+    let link = null;
+    return { code: await pack(pc.localDescription), cancel: () => { try { pc.close(); } catch (e) {} },
+      async accept(reply) {
+        const d = await unpack(reply);
+        if (d.type !== 'answer') throw new Error('That is the first code again. Scan the reply code shown on the other device.');
+        await pc.setRemoteDescription(d); link = await opened(pc, ch); return link;
+      } };
+  }
+  // second device: reads the invitation, produces the reply
+  async function answer(code) {
+    const d = await unpack(code);
+    if (d.type !== 'offer') throw new Error('That is a reply code. Scan the first code, from the device that chose "Show a code".');
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    const chan = new Promise(res => pc.addEventListener('datachannel', e => res(e.channel)));
+    await pc.setRemoteDescription(d); await pc.setLocalDescription(await pc.createAnswer()); await gathered(pc);
+    return { code: await pack(pc.localDescription), cancel: () => { try { pc.close(); } catch (e) {} },
+      link: Promise.race([chan.then(ch => opened(pc, ch)), sleep(300000).then(() => { throw new Error('The other device never connected.'); })]) };
+  }
+
+  // ---- the exchange itself: both sides run this at the same time ----
+  // hello (optional): the other side's greeting if it was already read, as when a vault is being received for the first time.
+  async function exchange(ctx, link, hello) {
+    const { store, vault } = ctx;
+    const mine = await store.manifest(vault.id);
+    await link.send({ t: 'hello', proto: 1, vaultId: vault.id, device: ctx.device, meta: VN.metaOut(vault), items: mine });
+    hello = hello || await link.next('hello');
+    if (hello.proto !== 1) throw new Error('The other device is running a different version of the app.');
+    if (hello.vaultId !== vault.id) throw new Error('The other device has a different vault open. Open the same vault on both.');
+    if (!Array.isArray(hello.items)) throw new Error('The other device sent something unexpected.');
+    const lm = new Map(mine.map(m => [m.id, m]));
+    const want = hello.items.filter(r => {
+      const l = lm.get(r.id);
+      if (!l) return true;
+      if (l.mt === r.mt && String(l.dv) === String(r.dv)) return false;
+      return Sync.newer(r, l) || (l.type === 'note' && r.type === 'note');
+    }).map(r => String(r.id));
+    await link.send({ t: 'want', ids: want });
+    const got = new Map();
+    const serve = (async () => {
+      const w = await link.next('want'); let batch = [], size = 0, n = 0;
+      for (const id of Array.isArray(w.ids) ? w.ids : []) {
+        const rec = await store.get(String(id)); if (!rec || rec.vaultId !== vault.id) continue;
+        batch.push(VN.itemOut(rec)); size += rec.ct ? rec.ct.length : 200; n++;
+        if (size > 400000) { await link.send({ t: 'items', items: batch }); batch = []; size = 0; }
+      }
+      await link.send({ t: 'items', items: batch, last: true });
+      return n;
+    })();
+    const collect = (async () => {
+      for (;;) { const m = await link.next('items'); for (const o of m.items || []) { try { const r = VN.itemIn(o, vault.id); got.set(r.id, r); } catch (e) {} } if (m.last) return; }
+    })();
+    const [sent] = await Promise.all([serve, collect]);
+    const entries = hello.items.map(r => ({ id: String(r.id), vaultId: vault.id, type: r.type, mt: r.mt, dv: String(r.dv) }));
+    let rmeta = null; try { rmeta = VN.metaIn(vault.id, hello.meta); } catch (e) {}
+    const stats = await Sync.mergeRemote(ctx, rmeta, entries, 'peer:' + hello.device, async e => got.get(e.id) || null);
+    await Sync.recordBase(ctx, 'peer:' + hello.device);
+    stats.pushed = sent;
+    try { await link.send({ t: 'bye' }); await Promise.race([link.next('bye'), sleep(4000)]); } catch (e) {}
+    return stats;
+  }
+  return { supported, offer, answer, exchange, pack, unpack };
+})();
+if (typeof module !== 'undefined') module.exports = Peer;
