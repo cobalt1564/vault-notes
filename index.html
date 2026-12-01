@@ -1381,6 +1381,113 @@ const ImgClean = (() => {
   return { strip, kind };
 })();
 
+// Public keys: encrypting for a person without sharing a passphrase, and signing.
+//
+// A person's key is two P-256 key pairs: one for encryption (ECDH) and one for signing (ECDSA).
+// Public card:  VNK1.<name>.<both public keys, 130 bytes>.<check>      (base64url parts)
+// Encrypting for a key: a fresh one-time key pair is made; ECDH with the recipient's public key, then
+//   HKDF-SHA-256 (random salt, info bound to both public keys) gives a 256-bit key. A 113-byte header
+//   "VNPK1\0\0\0" | recipient id (8) | one-time public key (65) | salt (32) is followed by an ordinary
+//   Vault Notes encrypted archive whose "passphrase" is that key.
+// Signature:  VNSIG1.<signer's public keys>.<ECDSA P-256/SHA-256 signature, 64 bytes>.<time>
+//   over "VaultNotes sig v1\n<kind>\n<time>\n<SHA-256 of the content, hex>".
+const PK = (() => {
+  const subtle = globalThis.crypto.subtle, te = new TextEncoder(), td = new TextDecoder();
+  const MAGIC = 'VNPK1\0\0\0', HEAD = 113;
+  const b64u = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+  const unb64u = s => { const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/')); const u = new Uint8Array(bin.length); for (let i = 0; i < u.length; i++) u[i] = bin.charCodeAt(i); return u; };
+  const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let p = 0; for (const x of a) { o.set(x, p); p += x.length; } return o; };
+  const hex = u8 => [...u8].map(b => b.toString(16).padStart(2, '0')).join('');
+  const sha = async u8 => new Uint8Array(await subtle.digest('SHA-256', u8));
+  const shaHex = async u8 => hex(await sha(u8));
+  const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+  async function create(name) {
+    const e = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const s = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const raw = async k => new Uint8Array(await subtle.exportKey('raw', k));
+    return { name: String(name || '').trim().slice(0, 60), made: Date.now(), keys: b64u(cat(await raw(e.publicKey), await raw(s.publicKey))),
+      ecdh: await subtle.exportKey('jwk', e.privateKey), ecdsa: await subtle.exportKey('jwk', s.privateKey) };
+  }
+  const keysOf = me => unb64u(me.keys);
+  async function card(nameOrMe, keys) {
+    const name = typeof nameOrMe === 'string' ? nameOrMe : nameOrMe.name, k = keys || keysOf(nameOrMe);
+    const body = 'VNK1.' + b64u(te.encode(name)) + '.' + b64u(k);
+    return body + '.' + hex((await sha(te.encode(body))).subarray(0, 2));
+  }
+  async function readCard(text) {
+    const m = String(text || '').replace(/\s+/g, '').match(/VNK1\.([A-Za-z0-9_-]*)\.([A-Za-z0-9_-]+)\.([0-9a-fA-F]{4})/);
+    if (!m) throw new Error('That is not a Vault Notes public key. It should start with VNK1.');
+    const body = 'VNK1.' + m[1] + '.' + m[2];
+    if (hex((await sha(te.encode(body))).subarray(0, 2)) !== m[3].toLowerCase()) throw new Error('This key has a typo or is incomplete. Copy it again.');
+    let keys, name; try { keys = unb64u(m[2]); name = td.decode(unb64u(m[1])); } catch (e) { throw new Error('This key has a typo or is incomplete. Copy it again.'); }
+    if (keys.length !== 130 || keys[0] !== 4 || keys[65] !== 4) throw new Error('This key has a typo or is incomplete. Copy it again.');
+    try { await subtle.importKey('raw', keys.subarray(0, 65), { name: 'ECDH', namedCurve: 'P-256' }, false, []); await subtle.importKey('raw', keys.subarray(65), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']); }
+    catch (e) { throw new Error('This key is not valid.'); }
+    return { name: name.replace(/[\x00-\x1f]/g, '').slice(0, 60), keys, card: body + '.' + m[3].toLowerCase() };
+  }
+  // a short code two people can read to each other to be sure a key was not swapped on the way
+  async function fingerprint(keys) { return hex((await sha(keys)).subarray(0, 10)).toUpperCase().match(/.{4}/g).join(' '); }
+
+  async function derive(priv, pubRaw, salt, eph, rcpt) {
+    const pub = await subtle.importKey('raw', pubRaw, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const bits = await subtle.deriveBits({ name: 'ECDH', public: pub }, priv, 256);
+    const base = await subtle.importKey('raw', bits, 'HKDF', false, ['deriveBits']);
+    const key = new Uint8Array(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info: cat(te.encode('VaultNotes pk v1'), eph, rcpt) }, base, 256));
+    return b64u(key);
+  }
+  // returns the header to write first and the key to hand to the archive writer
+  async function sealKey(recipientKeys) {
+    const rcpt = recipientKeys.subarray(0, 65), salt = globalThis.crypto.getRandomValues(new Uint8Array(32));
+    const e = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const eph = new Uint8Array(await subtle.exportKey('raw', e.publicKey));
+    const pass = await derive(e.privateKey, rcpt, salt, eph, rcpt);
+    return { head: cat(te.encode(MAGIC), (await sha(recipientKeys)).subarray(0, 8), eph, salt), pass };
+  }
+  const isSealed = head => head.length >= 8 && td.decode(head.subarray(0, 8)) === MAGIC;
+  async function openKey(head, me) {
+    if (head.length < HEAD || !isSealed(head)) throw new Error('This was not encrypted for a key.');
+    const mine = keysOf(me);
+    if (!same(head.subarray(8, 16), (await sha(mine)).subarray(0, 8))) throw new Error('This was encrypted for a different key, not the one in this vault.');
+    const priv = await subtle.importKey('jwk', me.ecdh, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    try { return await derive(priv, head.subarray(16, 81), head.subarray(81, 113), head.subarray(16, 81), mine.subarray(0, 65)); }
+    catch (e) { throw new Error('This file is damaged.'); }
+  }
+
+  const sigMsg = (kind, when, digestHex) => te.encode('VaultNotes sig v1\n' + kind + '\n' + when + '\n' + digestHex);
+  async function sign(me, digestHex, kind) {
+    const priv = await subtle.importKey('jwk', me.ecdsa, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']), when = Date.now().toString(36);
+    const sig = new Uint8Array(await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, priv, sigMsg(kind, when, digestHex)));
+    return 'VNSIG1.' + b64u(keysOf(me)) + '.' + b64u(sig) + '.' + when;
+  }
+  // Resolves to { ok, keys, when } - ok is false when the content or the signature was changed.
+  async function verify(sigText, digestHex, kind) {
+    const m = String(sigText || '').replace(/\s+/g, '').match(/VNSIG1\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([0-9a-z]{1,12})/);
+    if (!m) throw new Error('No signature was found. It should start with VNSIG1.');
+    let keys, sig; try { keys = unb64u(m[1]); sig = unb64u(m[2]); } catch (e) { throw new Error('The signature is incomplete.'); }
+    if (keys.length !== 130 || sig.length !== 64) throw new Error('The signature is incomplete.');
+    let pub; try { pub = await subtle.importKey('raw', keys.subarray(65), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']); } catch (e) { throw new Error('The signature is incomplete.'); }
+    const ok = await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, sig, sigMsg(kind, m[3], digestHex));
+    return { ok, keys, when: parseInt(m[3], 36) };
+  }
+  // signed text travels through email and chat, which change line endings and trailing spaces
+  const normText = t => String(t || '').replace(/\r\n?/g, '\n').split('\n').map(l => l.replace(/[ \t]+$/, '')).join('\n').replace(/^\n+|\n+$/g, '');
+  const SIGNED = ['-----VAULT NOTES SIGNED TEXT-----', '-----SIGNATURE-----', '-----END VAULT NOTES SIGNED TEXT-----'];
+  async function signText(me, text) {
+    const t = normText(text); if (!t) throw new Error('There is no text to sign.');
+    if (t.split('\n').some(l => SIGNED.includes(l))) throw new Error('That text already contains a signed block. Sign the plain text.');
+    return SIGNED[0] + '\n' + t + '\n' + SIGNED[1] + '\n' + await sign(me, await shaHex(te.encode(t)), 'text') + '\n' + SIGNED[2];
+  }
+  async function verifyText(block) {
+    const s = String(block || '').replace(/\r\n?/g, '\n'), a = s.indexOf(SIGNED[0]), b = s.lastIndexOf(SIGNED[1]), c = s.lastIndexOf(SIGNED[2]);
+    if (a < 0 || b < a || c < b) throw new Error('Paste the whole signed block, including its first and last lines.');
+    const text = normText(s.slice(a + SIGNED[0].length, b));
+    return { text, ...(await verify(s.slice(b + SIGNED[1].length, c), await shaHex(te.encode(text)), 'text')) };
+  }
+  const isSignedText = s => String(s || '').includes(SIGNED[0]);
+  return { create, card, readCard, fingerprint, keysOf, sealKey, openKey, isSealed, sign, verify, signText, verifyText, isSignedText, normText, shaHex, b64u, unb64u, HEAD, MAGIC };
+})();
+
 </script>
 <script>
 /* Argon2id: hash-wasm 4.12.0 (MIT), bundled so nothing is fetched at run time */
@@ -1395,7 +1502,7 @@ const ImgClean = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.13.0';
+const APP_VERSION = '0.14.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1643,9 +1750,9 @@ async function purgeNote(id) {
   S.notes.delete(id); S.lastSnap.delete(id);
 }
 async function loadNotes(atUnlock) {
-  S.notes.clear(); let broken = 0;
+  S.notes.clear(); S.keys = null; let broken = 0;
   for (const r of await Store.items(S.vault.id, 'note')) {
-    try { const n = await VN.openJSON(S.session, r); S.notes.set(n.id, n); } catch (e) { broken++; }
+    try { const n = await VN.openJSON(S.session, r); if (n.kind === 'keys') S.keys = n; else S.notes.set(n.id, n); } catch (e) { broken++; }
   }
   const cutoff = Date.now() - TRASH_DAYS * 864e5;
   if (atUnlock) for (const n of [...S.notes.values()]) if (n.trashedAt && n.trashedAt < cutoff) await purgeNote(n.id);
@@ -1696,7 +1803,7 @@ async function lock(opts = {}) {
   if (S.session && S.backupDirty && S.vault.autoBackup) await Promise.race([runBackup(false), new Promise(r => setTimeout(r, 4000))]);    // leave the backup file current
   $('#modal-root').replaceChildren();
   clearTimeout(S.syncTimer); S.dbx = null;
-  VN.closeSession(S.session); S.session = null; S.sk = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
+  VN.closeSession(S.session); S.session = null; S.sk = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.keys = null; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
   const pinOK = S.pin && S.vault && S.pin.vaultId === S.vault.id && S.pin.until > Date.now() && !opts.full;
   try { S.vaults = await Store.vaults(); } catch (e) {}
   if (!pinOK) { S.pin = null; S.vault = null; }
@@ -2531,7 +2638,7 @@ async function addFromDropbox() {
 
 // ---------- Files tab: encrypt, open and send files. Never touches vault keys or vault storage. ----------
 const F = { picked: [], link: null, busy: false, offer: null, inc: null, out: null, result: null, status: '', done: 0, total: 0, chain: Promise.resolve(), draft: '', texts: [], textOut: null, at: 'files', unseen: false };
-const T = { tool: null, pg: { n: 6, sep: ' ', capital: false, digit: false, out: null }, fp: { items: [], expect: '' }, ph: { items: [], busy: false }, ks: { secret: '', n: 3, k: 2, pieces: null, set: '', join: '', result: null } };
+const T = { tool: null, pg: { n: 6, sep: ' ', capital: false, digit: false, out: null }, fp: { items: [], expect: '' }, ph: { items: [], busy: false }, pk: { name: '', addCard: '', addName: '', text: '', to: '', sig: '', file: null, out: null, fps: {} }, ks: { secret: '', n: 3, k: 2, pieces: null, set: '', join: '', result: null } };
 const FRAME = 16384, WINDOW = 8 << 20;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const defer = () => { const d = {}; d.promise = new Promise((res, rej) => { d.resolve = res; d.reject = rej; }); d.promise.catch(() => {}); return d; };
@@ -2690,9 +2797,47 @@ async function saveAllAsZip(kept) {
     await saveFile('files-' + new Date().toISOString().slice(0, 10) + '.zip', new Blob(parts, { type: 'application/zip' }));
   } catch (e) { toast('The zip could not be made. Save the files one at a time.'); }
 }
+async function encryptForPerson() {
+  if (F.busy) return toast('Something is already running.');
+  if (!F.picked.length) return toast('Add some files first.');
+  const targets = pkTargets();
+  if (!S.session) return toast('Open a vault first. The people you can encrypt for are kept in a vault, under Tools, Keys and signatures.');
+  if (!targets.length) return toast('Add the person\'s public key first, under Tools, Keys and signatures.');
+  const to = await modal('Encrypt for a person', close => { const sel = h('select', { id: 'fk-to' }, targets.map(t => h('option', { value: t.id }, t.label)));
+    return h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); close(sel.value); } }, h('label', {}, 'Who is it for?', sel),
+      h('p', { class: 'small muted', text: 'Only that person\'s key can open the file. There is no passphrase to pass on, and you will not be able to open it yourself unless you choose Myself.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'fk-go' }, 'Continue'))); });
+  if (!to) return;
+  const label = targets.find(t => t.id === to).label, name = (F.picked.length === 1 ? F.picked[0].path.split('/').pop() : 'files-' + new Date().toISOString().slice(0, 10)) + '.vnpk';
+  let out; try { out = await fileOut(name); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a save dialog here.'); }
+  const total = F.picked.reduce((n, p) => n + p.file.size, 0); let done = 0;
+  F.busy = true; F.at = 'files'; F.result = null; renderFiles(); fstatus('Encrypting…', 0, total);
+  try {
+    for await (const piece of await sealForKey(to, F.picked.map(asSource), n => { done += n; fstatus('Encrypting…', done, total); })) await out.write(piece);
+    await out.close();
+    F.busy = false; F.result = { text: 'Encrypted ' + F.picked.length + ' file' + (F.picked.length > 1 ? 's' : '') + ' for ' + label + ' into ' + out.where + '. They open it in the Files tab with their vault open.' }; F.picked = []; fstatus('', 0, 0);
+  } catch (e) { await out.abort(); F.busy = false; fstatus('', 0, 0); toast((e && e.message) || 'Encrypting did not finish.'); }
+  renderFiles();
+}
+async function openKeyFile(file) {
+  if (!S.session || !S.keys || !S.keys.me) return toast('This file was encrypted for a key. Open the vault that holds your key first, then try again.');
+  let pass; try { pass = await PK.openKey(new Uint8Array(await file.slice(0, PK.HEAD).arrayBuffer()), S.keys.me); } catch (e) { return toast(e.message); }
+  let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
+  let done = 0; F.busy = true; F.at = 'files'; F.result = null; renderFiles(); fstatus('Decrypting…', 0, file.size);
+  try {
+    const names = await Arc.open(readFile(file.slice(PK.HEAD)), pass, sink, { onProgress: n => { done += n; fstatus('Decrypting…', done, file.size); } });
+    F.result = { text: 'Decrypted ' + names.length + ' file' + (names.length === 1 ? '' : 's') + ' to ' + sink.where + ' with your key. This does not show who sent it.', files: names, kept: sink.kept };
+  } catch (e) {
+    const got = (e && e.extracted) || [], why = /passphrase/i.test((e && e.message) || '') ? 'The file is damaged.' : ((e && e.message) || 'The file could not be opened.');
+    if (got.length) F.result = { text: 'Stopped: ' + why + ' ' + got.length + ' file' + (got.length === 1 ? ' was' : 's were') + ' fully extracted to ' + sink.where + ' before the problem; the rest of the contents are missing.', files: got, kept: sink.kept };
+    toast(why);
+  }
+  F.busy = false; fstatus('', 0, 0); renderFiles();
+}
 async function openArchive(file) {
   if (F.busy) return toast('Something is already running.');
   const head = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+  if (PK.isSealed(head)) return openKeyFile(file);
   if (head[0] === 0x50 && head[1] === 0x4b) return openZipFile(file);
   if (String.fromCharCode(...head) !== 'VNFILES1') return toast('That is neither a Vault Notes encrypted file nor a zip file.');
   const pass = await askPassphrase('Open "' + file.name + '"', 'Enter the passphrase this file was encrypted with.'); if (pass == null) return;
@@ -2887,13 +3032,14 @@ function resultCard(at) {
     res.files && !res.kept ? h('details', {}, h('summary', { text: 'Show the file names' }), h('div', { class: 'flist' }, res.files.slice(0, 500).map(n => h('div', {}, h('span', { class: 'n', text: n }), h('span'), h('span'))))) : null);
 }
 function viewFiles() {
-  const openIn = h('input', { type: 'file', id: 'f-open', accept: '.vnfiles,.zip,application/zip', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) openArchive(f); } });
+  const openIn = h('input', { type: 'file', id: 'f-open', accept: '.vnfiles,.vnpk,.zip,application/zip', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) openArchive(f); } });
   return h('main', { class: 'screen' }, head(), tabs('files'),
     h('p', { class: 'muted', text: 'Protect files with a passphrase so they are safe wherever they sit or travel. Nothing here is stored by the app, and your vaults are not involved.' }),
     statusCard('files'), resultCard('files'),
-    pickCard('Files to encrypt or zip', h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'f-encrypt', disabled: F.busy || !F.picked.length, onclick: encryptPicked }, 'Encrypt or zip to one file'))),
+    pickCard('Files to encrypt or zip', h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'f-encrypt', disabled: F.busy || !F.picked.length, onclick: encryptPicked }, 'Encrypt or zip to one file'),
+      h('button', { class: 'btn', id: 'f-forkey', disabled: F.busy || !F.picked.length, onclick: encryptForPerson }, 'Encrypt for a person'))),
     h('div', { class: 'card' }, h('h2', { text: 'Open an encrypted file or a zip' }),
-      h('p', { class: 'muted', text: 'Choose a .vnfiles file made here, or any zip file, including password-protected ones.' }), openIn,
+      h('p', { class: 'muted', text: 'Choose a .vnfiles file made here, a .vnpk file encrypted for your key, or any zip file, including password-protected ones.' }), openIn,
       h('div', { class: 'row' }, h('button', { class: 'btn', id: 'f-open-btn', disabled: F.busy, onclick: () => openIn.click() }, 'Choose a file to open'))));
 }
 function viewSend() {
@@ -2973,6 +3119,122 @@ function toolFingerprint() {
     h('label', {}, 'Expected fingerprint (optional): paste the SHA-256 value you were given', h('input', { id: 'fpz-expect', class: 'mono', value: st.expect, autocomplete: 'off', spellcheck: 'false', oninput: e => { st.expect = e.target.value; }, onchange: renderTools })),
     want && want.length !== 64 ? h('p', { class: 'small warn', text: 'A SHA-256 fingerprint has 64 characters; that one has ' + want.length + '.' }) : null,
     h('p', { class: 'small muted', text: 'The fingerprint shown is SHA-256, the kind most download pages publish. Files are read on this device only.' }));
+}
+// ---- keys: the vault holds your key pair and the public keys of people you deal with, in one hidden record that syncs like a note ----
+const PKKDF = { alg: VN.PBKDF, iter: 1000 };     // the archive key is already 256 random bits, so no slow stretching is needed
+const MSG = ['-----VAULT NOTES MESSAGE-----', '-----END VAULT NOTES MESSAGE-----'];
+async function saveKeys(change) {
+  const k = S.keys ? structuredClone(S.keys) : { id: 'keys-' + S.vault.id, kind: 'keys', title: 'Keys', body: '', fields: [], atts: [], tags: [], created: Date.now(), me: null, people: [] };
+  change(k); k.updated = Date.now(); await persistNote(k); S.keys = k; queueSync(4000);
+}
+const fpOf = keys => { const c = T.pk.fps; if (!c[keys]) { c[keys] = '…'; PK.fingerprint(PK.unb64u(keys)).then(f => { c[keys] = f; renderTools(); }); } return c[keys]; };
+function whoIs(keysU8) {
+  const k = PK.b64u(keysU8), ks = S.keys;
+  if (ks && ks.me && ks.me.keys === k) return { known: true, text: 'you (' + ks.me.name + ')' };
+  const p = ks && ks.people.find(x => x.keys === k); if (p) return { known: true, text: p.name };
+  return { known: false, text: 'a key that is not in your list' };
+}
+const pkTargets = () => { const ks = S.keys; if (!ks) return []; return [...ks.people.map(p => ({ id: p.keys, label: p.name })), ...(ks.me ? [{ id: ks.me.keys, label: 'Myself (' + ks.me.name + ')' }] : [])]; };
+async function sealForKey(keysB64, files, onProgress) {      // an async generator of the pieces of a key-encrypted file
+  const sk = await PK.sealKey(PK.unb64u(keysB64));
+  return (async function* () { yield sk.head; yield* Arc.seal(files, sk.pass, { kdf: PKKDF, onProgress }); })();
+}
+async function pkAct(what) {
+  const st = T.pk, ks = S.keys, need = () => { if (!S.session) throw new Error('Open a vault first. Your key lives inside a vault.'); if (!ks || !ks.me) throw new Error('Create your key first, at the top of this tool.'); };
+  try {
+    if (what === 'create') {
+      if (!S.session) throw new Error('Open a vault first. Your key lives inside a vault.');
+      if (!st.name.trim()) throw new Error('Enter the name other people should see on your key.');
+      const me = await PK.create(st.name); await saveKeys(k => { k.me = me; }); st.name = ''; toast('Your key was created and stored in this vault.');
+    } else if (what === 'add') {
+      if (!S.session) throw new Error('Open a vault first. The people you add are stored inside a vault.');
+      const c = await PK.readCard(st.addCard), keys = PK.b64u(c.keys), name = (st.addName.trim() || c.name || 'Unnamed').slice(0, 60);
+      if (ks && ks.me && ks.me.keys === keys) throw new Error('That is your own key.');
+      await saveKeys(k => { const old = k.people.find(p => p.keys === keys); if (old) old.name = name; else k.people.push({ name, keys, at: Date.now() }); });
+      st.addCard = ''; st.addName = ''; toast(name + ' was added. Check the fingerprint with them before relying on it.');
+    } else if (what === 'encrypt') {
+      if (!st.text.trim()) throw new Error('Type or paste some text first.');
+      const to = st.to || (pkTargets()[0] || {}).id; if (!to) throw new Error('Add the other person\'s public key first, under People.');
+      const data = new TextEncoder().encode(st.text), parts = [];
+      for await (const p of await sealForKey(to, [{ path: 'message.txt', size: data.length, stream: async function* () { yield data; } }])) parts.push(p);
+      const b64 = VN.b64(new Uint8Array(await new Blob(parts).arrayBuffer()));
+      st.out = { title: 'Encrypted for ' + pkTargets().find(t => t.id === to).label + '. Only their key can open it.', text: MSG[0] + '\n' + b64.match(/.{1,64}/g).join('\n') + '\n' + MSG[1], mono: true }; st.text = '';
+    } else if (what === 'decrypt') {
+      need();
+      const m = st.text.replace(/\r/g, '').match(/-----VAULT NOTES MESSAGE-----([\s\S]*?)-----END VAULT NOTES MESSAGE-----/);
+      if (!m) throw new Error('Paste the whole encrypted message first, including its first and last lines.');
+      let bytes; try { bytes = VN.unb64(m[1].replace(/[^A-Za-z0-9+/=]/g, '')); } catch (e) { throw new Error('That message is damaged or incomplete.'); }
+      const pass = await PK.openKey(bytes.subarray(0, PK.HEAD), ks.me), got = [];
+      try { await Arc.open((async function* () { yield bytes.subarray(PK.HEAD); })(), pass, { file: async () => ({ write: async u8 => { got.push(u8); }, close: async () => {} }) }); }
+      catch (e) { throw new Error('That message is damaged or incomplete.'); }
+      st.out = { title: 'Decrypted message', text: await new Blob(got).text(), note: 'Encryption alone does not show who sent this. If that matters, ask them to sign it.' }; st.text = '';
+    } else if (what === 'sign') {
+      need(); st.out = { title: 'Signed text. Anyone can read it; your signature shows it is from you and unchanged.', text: await PK.signText(ks.me, st.text), mono: true }; st.text = '';
+    } else if (what === 'verify') {
+      const v = await PK.verifyText(st.text), w = whoIs(v.keys), fp = await PK.fingerprint(v.keys);
+      st.out = v.ok ? { title: 'Signature check', text: v.text, verdict: (w.known ? 'Genuine: signed by ' + w.text : 'The text is unchanged since it was signed, but by ' + w.text) + ' on ' + fmtDate(v.when) + '.', cls: w.known ? 'good' : 'warn', note: 'Key fingerprint: ' + fp }
+        : { title: 'Signature check', verdict: 'NOT genuine: the text was changed after signing, or the signature does not belong to it.', cls: 'bad' };
+      if (v.ok) st.text = '';
+    } else if (what === 'signfile' || what === 'verifyfile') {
+      const f = st.file; if (!f) throw new Error('Choose a file first.');
+      if (what === 'signfile') need();
+      if (what === 'verifyfile' && !st.sig.trim()) throw new Error('Paste the signature, or choose the .vnsig file that came with the file.');
+      st.out = { title: 'Reading "' + f.name + '"…' }; renderTools();
+      const hs = await HWSHA.createSHA256(); hs.init(); for await (const piece of readFile(f)) hs.update(piece); const digest = hs.digest('hex');
+      if (what === 'signfile') {
+        const sig = await PK.sign(ks.me, digest, 'file'); st.out = { title: 'Signature for "' + f.name + '". Send it along with the file.', text: sig, mono: true, save: f.name + '.vnsig' };
+      } else {
+        const v = await PK.verify(st.sig, digest, 'file'), w = whoIs(v.keys), fp = await PK.fingerprint(v.keys);
+        st.out = v.ok ? { title: 'Signature check for "' + f.name + '"', verdict: (w.known ? 'Genuine: signed by ' + w.text : 'The file is unchanged since it was signed, but by ' + w.text) + ' on ' + fmtDate(v.when) + '.', cls: w.known ? 'good' : 'warn', note: 'Key fingerprint: ' + fp }
+          : { title: 'Signature check for "' + f.name + '"', verdict: 'NOT genuine: this file is not the one that was signed, or the signature belongs to something else.', cls: 'bad' };
+      }
+    }
+  } catch (e) { if (st.out && !st.out.text && !st.out.verdict) st.out = null; toast((e && e.message) || 'That did not work.'); }
+  renderTools();
+}
+function toolKeys() {
+  const st = T.pk, ks = S.keys, me = ks && ks.me, open = !!S.session, targets = pkTargets();
+  const fileIn = h('input', { type: 'file', id: 'pk-file', hidden: true, onchange: e => { st.file = e.target.files[0] || null; e.target.value = ''; renderTools(); } });
+  const sigIn = h('input', { type: 'file', id: 'pk-sigfile', accept: '.vnsig,text/plain', hidden: true, onchange: async e => { const f = e.target.files[0]; e.target.value = ''; if (f && f.size < 5000) { st.sig = await f.text(); renderTools(); } else if (f) toast('That is not a signature file.'); } });
+  const out = st.out;
+  return h('div', { class: 'stack' },
+    h('p', { class: 'muted', text: 'A key lets someone encrypt things for you without the two of you ever sharing a passphrase, and lets you sign things so others can tell they are really from you. You hand out the public half; the private half stays in your vault.' }),
+    h('h3', { text: 'My key' }),
+    !open ? h('p', { class: 'notice', id: 'pk-locked', text: 'Open a vault in the Notes tab to create or use your key. Checking someone else\'s signature works without one.' })
+    : me ? h('div', { class: 'stack', style: 'gap:.3rem', id: 'pk-me' }, h('div', {}, h('strong', { text: me.name }), h('span', { class: 'small muted', text: '  in the vault "' + S.vault.name + '"' })),
+        h('div', { class: 'small' }, 'Fingerprint: ', h('span', { class: 'mono', id: 'pk-myfp', text: fpOf(me.keys) })),
+        h('textarea', { id: 'pk-card', class: 'mono small', readonly: true, rows: 4, 'aria-label': 'My public key', value: st.card || '' }),
+        h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(st.card, 'Public key copied') }, 'Copy my public key'),
+          h('button', { class: 'btn small', onclick: () => modal('My public key', close => { const cv = h('canvas', { role: 'img', 'aria-label': 'My public key as a QR code', style: 'width:min(100%,460px);height:auto;justify-self:center;border-radius:8px;image-rendering:pixelated' }); drawQR(cv, st.card); return h('div', { class: 'stack' }, cv, h('div', { class: 'row end' }, h('button', { class: 'btn primary', type: 'button', onclick: () => close() }, 'Done'))); }) }, 'Show as a QR code')),
+        h('p', { class: 'small muted', text: 'Give the public key to anyone; it is not secret. It is backed up and synced with this vault.' }))
+    : h('div', { class: 'stack', style: 'gap:.4rem' }, h('label', {}, 'Name to show on your key', h('input', { id: 'pk-name', value: st.name, maxlength: 60, autocomplete: 'off', oninput: e => { st.name = e.target.value; } })),
+        h('div', {}, h('button', { class: 'btn primary', id: 'pk-create', onclick: () => pkAct('create') }, 'Create my key')),
+        h('p', { class: 'small muted', text: 'It is stored in the vault "' + S.vault.name + '" and needs that vault open to use.' })),
+    open ? [h('h3', { text: 'People' }),
+      ks && ks.people.length ? h('div', { class: 'stack', id: 'pk-people', style: 'gap:.4rem' }, ks.people.map((p, i) => h('div', { class: 'row', style: 'justify-content:space-between' },
+        h('div', {}, h('strong', { text: p.name }), h('div', { class: 'small mono muted', text: fpOf(p.keys) })),
+        h('button', { class: 'btn small', 'aria-label': 'Remove ' + p.name, onclick: async () => { if (await confirmBox('Remove ' + p.name + '?', 'You will need their public key again to encrypt for them or to recognise their signature.', 'Remove', true)) { await saveKeys(k => { k.people.splice(i, 1); }); if (st.to === p.keys) st.to = ''; renderTools(); } } }, 'Remove'))))
+        : h('p', { class: 'small muted', text: 'Nobody yet. Add a person by pasting the public key they gave you.' }),
+      h('textarea', { id: 'pk-addcard', class: 'mono small', rows: 3, placeholder: 'Paste their public key here. It starts with VNK1.', 'aria-label': 'Public key to add', value: st.addCard, oninput: e => { st.addCard = e.target.value; } }),
+      h('div', { class: 'row' }, h('input', { id: 'pk-addname', placeholder: 'Name (optional)', 'aria-label': 'Name for this person', value: st.addName, maxlength: 60, oninput: e => { st.addName = e.target.value; } }), h('button', { class: 'btn', id: 'pk-add', onclick: () => pkAct('add') }, 'Add person')),
+      h('p', { class: 'small muted', text: 'Before relying on a key, read its fingerprint with the person over a call or face to face. If it matches theirs, nobody swapped the key on the way.' })] : null,
+    h('h3', { text: 'Text' }),
+    out ? h('div', { class: 'stack', id: 'pk-result', style: 'gap:.3rem' }, h('strong', { text: out.title }),
+      out.verdict ? h('p', { id: 'pk-verdict', class: out.cls, text: out.verdict }) : null,
+      out.text != null ? h('textarea', { id: 'pk-out', class: out.mono ? 'mono small' : '', readonly: true, rows: 6, 'aria-label': 'Result', value: out.text }) : null,
+      out.note ? h('p', { class: 'small muted', text: out.note }) : null,
+      h('div', { class: 'row' }, out.text != null ? h('button', { class: 'btn small', onclick: () => copyText(out.text) }, 'Copy') : null,
+        out.save ? h('button', { class: 'btn small', id: 'pk-savesig', onclick: () => saveFile(out.save, new Blob([out.text + '\n'], { type: 'text/plain' })) }, 'Save as ' + out.save) : null,
+        h('button', { class: 'btn small', id: 'pk-clear', onclick: () => { st.out = null; renderTools(); } }, 'Clear'))) : null,
+    h('textarea', { id: 'pk-text', rows: 4, placeholder: 'Type or paste text, an encrypted message, or a signed block', 'aria-label': 'Text to encrypt, decrypt, sign or check', value: st.text, oninput: e => { st.text = e.target.value; } }),
+    open && targets.length ? h('label', {}, 'Encrypt for', h('select', { id: 'pk-to', onchange: e => { st.to = e.target.value; } }, targets.map(t => h('option', { value: t.id, selected: (st.to || targets[0].id) === t.id }, t.label)))) : null,
+    h('div', { class: 'row' }, open ? h('button', { class: 'btn primary', id: 'pk-enc', onclick: () => pkAct('encrypt') }, 'Encrypt') : null, open ? h('button', { class: 'btn', id: 'pk-dec', onclick: () => pkAct('decrypt') }, 'Decrypt') : null,
+      open ? h('button', { class: 'btn', id: 'pk-sign', onclick: () => pkAct('sign') }, 'Sign') : null, h('button', { class: 'btn', id: 'pk-verify', onclick: () => pkAct('verify') }, 'Check a signature')),
+    h('h3', { text: 'Files' }), fileIn, sigIn,
+    h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => fileIn.click() }, st.file ? 'Choose a different file' : 'Choose a file'), st.file ? h('span', { class: 'small', id: 'pk-fname', style: 'overflow-wrap:anywhere', text: st.file.name + ', ' + fmtSize(st.file.size) }) : null),
+    st.file ? [h('textarea', { id: 'pk-sig', class: 'mono small', rows: 3, placeholder: 'To check the file: paste its signature here (starts with VNSIG1), or choose the .vnsig file', 'aria-label': 'Signature to check', value: st.sig, oninput: e => { st.sig = e.target.value; } }),
+      h('div', { class: 'row' }, open ? h('button', { class: 'btn', id: 'pk-signfile', onclick: () => pkAct('signfile') }, 'Sign this file') : null, h('button', { class: 'btn', onclick: () => sigIn.click() }, 'Choose the .vnsig file'), h('button', { class: 'btn', id: 'pk-verifyfile', onclick: () => pkAct('verifyfile') }, 'Check the signature'))] : null,
+    h('p', { class: 'small muted', text: 'To encrypt files for a person, use "Encrypt for a person" in the Files tab. Signing does not hide anything; it proves who it came from and that it was not changed.' }));
 }
 const cleanName = (name, ext) => { const m = name.match(/^(.*?)(\.[^.]*)?$/); return (m[1] || 'photo') + '-clean' + (ext || m[2] || ''); };
 async function cleanPhotos(files) {
@@ -3054,9 +3316,11 @@ const TOOLS = [
   { id: 'fingerprint', title: 'File fingerprint checker', blurb: 'Confirm a download is genuine, or that two files are identical.', view: toolFingerprint },
   { id: 'split', title: 'Split a secret into pieces', blurb: 'Share a Secret Key or passphrase among several people or places, so that only some of them together can rebuild it.', view: toolSplit },
   { id: 'photos', title: 'Photo detail remover', blurb: 'Take the hidden location, date and camera details out of photos before you share them.', view: toolPhotos },
+  { id: 'keys', title: 'Keys and signatures', blurb: 'Let people encrypt things for you without sharing a passphrase, and sign text or files so others know they are yours.', view: toolKeys },
 ];
 function viewTools() {
   const tool = TOOLS.find(t => t.id === T.tool);
+  if (tool && tool.id === 'keys' && S.keys && S.keys.me && T.pk.cardFor !== S.keys.me.keys) { const k = S.keys.me.keys; T.pk.cardFor = k; T.pk.card = ''; PK.card(S.keys.me).then(c => { T.pk.card = c; renderTools(); }); }
   return h('main', { class: 'screen' }, head(), tabs('tools'),
     tool ? h('div', { class: 'card', id: 'tool-' + tool.id }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', { text: tool.title }), h('button', { class: 'btn small', id: 'tool-back', onclick: () => { T.tool = null; renderTools(); } }, '← All tools')), tool.view())
       : [h('p', { class: 'muted', text: 'Small utilities that run entirely on this device. None of them store or send anything.' }),

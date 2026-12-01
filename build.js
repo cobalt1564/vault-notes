@@ -7,7 +7,7 @@ if (!src.includes('/*__CORE__*/')) throw new Error('placeholder missing');
 const argon = fs.readFileSync(path.join(dir, 'vendor', 'hash-wasm-4.12.0-argon2.umd.min.js'), 'utf8');
 if (/<\/script/i.test(argon) || !src.includes('/*__ARGON__*/')) throw new Error('argon bundle problem');
 const strip = f => fs.readFileSync(path.join(dir, f), 'utf8').replace(/\nif \(typeof module[^\n]*\n?$/, '\n');
-const more = strip('sync.js') + '\n' + strip('dropbox.js') + '\n' + strip('peer.js') + '\n' + strip('files.js') + '\n' + strip('zips.js') + '\n' + strip('tools.js') + '\n' + strip('imgclean.js');
+const more = strip('sync.js') + '\n' + strip('dropbox.js') + '\n' + strip('peer.js') + '\n' + strip('files.js') + '\n' + strip('zips.js') + '\n' + strip('tools.js') + '\n' + strip('imgclean.js') + '\n' + strip('pk.js');
 const qr = fs.readFileSync(path.join(dir, 'vendor', 'qrcode-generator-1.4.4.min.js'), 'utf8') + '\n' + fs.readFileSync(path.join(dir, 'vendor', 'jsqr-1.4.0.min.js'), 'utf8') + '\n' + fs.readFileSync(path.join(dir, 'vendor', 'zip.js-2.8.61-core.min.js'), 'utf8')
   // streaming SHA-256: keep a reference before the Argon2 build re-uses the same global name
   + '\n' + fs.readFileSync(path.join(dir, 'vendor', 'hash-wasm-4.12.0-sha256.umd.min.js'), 'utf8') + '\nconst HWSHA = hashwasm;'
