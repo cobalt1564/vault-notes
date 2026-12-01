@@ -72,6 +72,24 @@ const fails = async (p, label) => { let ok = false; try { await p; } catch (e) {
   assert.deepStrictEqual(await VN.openJSON(s4, rec), note);
   await fails(VN.pinUnwrap(w, '000000'), 'wrong PIN');
 
+  // biometric wraps (PRF output simulated with random bytes)
+  const prf = VN.rand(32), prf2 = VN.rand(32);
+  const b1 = await VN.bioWrapMK(session, prf);
+  assert.strictEqual(b1.mode, 'bio');
+  assert.deepStrictEqual(await VN.openJSON(await VN.bioUnwrapMK(vault.id, b1, prf), rec), note);
+  await fails(VN.bioUnwrapMK(vault.id, b1, prf2), 'different authenticator');
+  await fails(VN.bioUnwrapMK(other.vault.id, b1, prf), 'wrap moved to another vault');
+  const b2 = await VN.bioWrapMK(session, prf, '246810');
+  assert.strictEqual(b2.mode, 'bio+pin');
+  assert.deepStrictEqual(await VN.openJSON(await VN.bioUnwrapMK(vault.id, b2, prf, '246810'), rec), note);
+  await fails(VN.bioUnwrapMK(vault.id, b2, prf, '000000'), 'right biometric, wrong PIN');
+  await fails(VN.bioUnwrapMK(vault.id, b2, prf2, '246810'), 'right PIN, wrong biometric');
+  await fails(VN.bioUnwrapMK(vault.id, { ...b2, mode: 'bio' }, prf), 'PIN mode downgraded to biometric only');
+  const skBox = await VN.bioWrapSK(vault.id, prf, vault.sk);
+  assert.strictEqual(await VN.bioUnwrapSK(vault.id, skBox, prf), vault.sk);
+  await fails(VN.bioUnwrapSK(vault.id, skBox, prf2), 'Secret Key with wrong biometric');
+  assert(!Buffer.from(skBox.ct).toString('latin1').includes(vault.sk));
+
   // package round trip; package has no Secret Key and no plaintext
   const pkg = VN.makePackage([VN.packVault(vault, [rec, brec])]);
   assert(!pkg.includes(vault.sk) && !pkg.includes(vault.sk.replace(/-/g, '')), 'package must not contain Secret Key');

@@ -151,6 +151,39 @@ const VN = (() => {
     return sessionFromMK(wrap.vaultId, mk);
   }
 
+  // ---- biometric unlock: a passkey's PRF output (released by the device's secure hardware) wraps a key ----
+  async function bioKey(vaultId, mode, prfOut, extra) {
+    const ikm = extra ? concat(prfOut, extra) : prfOut;
+    const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+    return subtle.deriveKey({ name: 'HKDF', hash: 'SHA-512', salt: new Uint8Array(32), info: enc.encode('vaultnotes/v1/bio/' + mode + '/' + vaultId) },
+      hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function pinStretch(pin, salt) {
+    const pk = await subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 300000 }, pk, 256));
+  }
+  // modes 'bio' and 'bio+pin': the biometric key (plus PIN) opens the master key directly
+  async function bioWrapMK(session, prfOut, pin) {
+    const mode = pin ? 'bio+pin' : 'bio', pinSalt = pin ? rand(16) : null;
+    const key = await bioKey(session.vaultId, mode, prfOut, pin ? await pinStretch(pin, pinSalt) : null);
+    return { mode, pinSalt, box: await gcmEnc(key, session.mk, 'bio|' + mode + '|' + session.vaultId) };
+  }
+  async function bioUnwrapMK(vaultId, bio, prfOut, pin) {
+    const key = await bioKey(vaultId, bio.mode, prfOut, bio.mode === 'bio+pin' ? await pinStretch(pin || '', bio.pinSalt) : null);
+    let mk;
+    try { mk = await gcmDec(key, bio.box, 'bio|' + bio.mode + '|' + vaultId); }
+    catch (e) { throw new Error(bio.mode === 'bio+pin' ? 'Wrong PIN.' : 'The biometric key did not open this vault.'); }
+    return sessionFromMK(vaultId, mk);
+  }
+  // mode 'bio+pass': the biometric key guards the Secret Key; the passphrase is still required
+  async function bioWrapSK(vaultId, prfOut, sk) {
+    return gcmEnc(await bioKey(vaultId, 'bio+pass', prfOut), enc.encode(sk), 'sk|' + vaultId);
+  }
+  async function bioUnwrapSK(vaultId, box, prfOut) {
+    try { return dec.decode(await gcmDec(await bioKey(vaultId, 'bio+pass', prfOut), box, 'sk|' + vaultId)); }
+    catch (e) { throw new Error('The biometric key did not release the Secret Key.'); }
+  }
+
   // ---- migration package: ciphertext only, never the Secret Key ----
   const boxOut = b => ({ iv: b64(b.iv), ct: b64(b.ct) });
   const boxIn = b => ({ iv: unb64(b.iv), ct: unb64(b.ct) });
@@ -180,6 +213,6 @@ const VN = (() => {
   }
 
   return { KDF_ITER, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
-    sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, packVault, makePackage, readPackage };
+    sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage };
 })();
 if (typeof module !== 'undefined') module.exports = VN;

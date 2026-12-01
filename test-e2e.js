@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.2.1'));
+  assert((await page.textContent('body')).includes('v0.3.0'));
   await shot('1-picker-empty');
 
   // create: weak passphrase refused, hint containing passphrase refused
@@ -120,6 +120,48 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Wrong PIN'));
   await page.fill('#pin-in', '481632'); await page.click('#pin-go'); await page.waitForSelector('#list .item');
   step('PIN quick lock: wrong PIN refused, right PIN reopens');
+
+  // biometric unlock, using Chrome's virtual platform authenticator
+  const cdp = await ctx.newCDPSession(page); await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+  await page.click('#settings'); await page.click('#set-pinoff');
+  const toastHas = t => page.waitForFunction(x => document.querySelector('#toast').textContent.includes(x), t);
+  const stored = () => page.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('vaultnotes'); q.onsuccess = () => r(q.result); }); return new Promise(r => { const q = db.transaction('vaults').objectStore('vaults').getAll(); q.onsuccess = () => r(q.result.map(v => ({ sk: v.sk, mode: v.bio && v.bio.mode, hasBox: !!(v.bio && v.bio.box), hasSkBox: !!(v.bio && v.bio.skBox) }))[0]); }); });
+  const setBio = async (mode, pin) => {
+    await page.click('#settings'); await page.click('#set-bio'); await page.fill('#ask-pass', PASS); await page.click('.modal button[type=submit]');
+    await page.check('#bio-m-' + mode); if (pin) await page.fill('#bio-pin', pin); await page.click('#bio-save');
+    await toastHas(mode === 'off' ? 'Biometric unlock turned off' : 'Biometric unlock is on'); await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+  };
+  const relock = async () => { await page.click('#lock'); await page.waitForSelector('[data-open]'); await page.click('[data-open]'); };
+
+  await setBio('bio'); assert.deepStrictEqual(await stored(), { sk: sk1, mode: 'bio', hasBox: true, hasSkBox: false });
+  await relock(); await shot('7b-bio-unlock'); assert.strictEqual(await page.locator('#ul-pass').count(), 0);
+  await page.click('#ul-bio'); await page.waitForSelector('#list .item');
+  await relock(); await page.click('#ul-usepass'); await page.fill('#ul-pass', PASS); await page.click('#ul-go'); await page.waitForSelector('#list .item');
+  step('biometrics only: opens without the passphrase; passphrase fallback still works');
+
+  await setBio('pin', '135790'); await relock();
+  await page.fill('#ul-pin', '000000'); await page.click('#ul-bio'); await toastHas('Wrong PIN');
+  await page.fill('#ul-pin', '135790'); await page.click('#ul-bio'); await page.waitForSelector('#list .item');
+  step('biometrics + PIN: wrong PIN refused even with the biometric, right PIN opens');
+
+  await setBio('pass'); assert.deepStrictEqual(await stored(), { sk: null, mode: 'bio+pass', hasBox: false, hasSkBox: true });
+  await relock(); assert.strictEqual(await page.locator('#ul-sk').count(), 0); assert.strictEqual(await page.locator('#ul-bio').count(), 0);
+  await page.fill('#ul-pass', 'wrong wrong wrong'); await page.click('#ul-go'); await toastHas('do not open');
+  await page.fill('#ul-pass', PASS); await page.click('#ul-go'); await page.waitForSelector('#list .item');
+  await page.click('#settings'); await page.click('#set-sk'); await page.fill('#ask-pass', PASS); await page.click('.modal button[type=submit]');
+  await page.waitForSelector('#sk-val'); assert.strictEqual(await page.textContent('#sk-val'), sk1); await page.click('.modal .btn.primary');
+  await relock(); await page.click('#ul-othersk'); await page.fill('#ul-sk', sk1); await page.fill('#ul-pass', PASS); await page.click('#ul-go'); await page.waitForSelector('#list .item');
+  assert.strictEqual((await stored()).sk, null, 'typing the Secret Key by hand does not store it in strict mode');
+  step('biometrics + passphrase: Secret Key no longer stored readable; passphrase + biometric opens; recovery-sheet fallback works');
+
+  await setBio('bio'); assert.strictEqual((await stored()).sk, sk1);
+  await page.evaluate(async () => { const v = S.vault; v.bio.lastPass = Date.now() - 15 * 864e5; await Store.putVault(v); });
+  await relock(); assert.strictEqual(await page.locator('#ul-bio').count(), 0); assert((await page.textContent('#ul-due')).includes('every 14 days'));
+  await page.fill('#ul-pass', PASS); await page.click('#ul-go'); await page.waitForSelector('#list .item');
+  await relock(); await page.click('#ul-bio'); await page.waitForSelector('#list .item');
+  await setBio('off'); assert.deepStrictEqual(await stored(), { sk: sk1, mode: undefined, hasBox: false, hasSkBox: false });
+  step('passphrase demanded after 14 days, then biometrics resume; turning it off restores passphrase-only');
 
   // change passphrase, hint and Secret Key
   const PASS2 = PASS + ' seven';

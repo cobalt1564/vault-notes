@@ -297,6 +297,39 @@ const VN = (() => {
     return sessionFromMK(wrap.vaultId, mk);
   }
 
+  // ---- biometric unlock: a passkey's PRF output (released by the device's secure hardware) wraps a key ----
+  async function bioKey(vaultId, mode, prfOut, extra) {
+    const ikm = extra ? concat(prfOut, extra) : prfOut;
+    const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+    return subtle.deriveKey({ name: 'HKDF', hash: 'SHA-512', salt: new Uint8Array(32), info: enc.encode('vaultnotes/v1/bio/' + mode + '/' + vaultId) },
+      hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function pinStretch(pin, salt) {
+    const pk = await subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+    return new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 300000 }, pk, 256));
+  }
+  // modes 'bio' and 'bio+pin': the biometric key (plus PIN) opens the master key directly
+  async function bioWrapMK(session, prfOut, pin) {
+    const mode = pin ? 'bio+pin' : 'bio', pinSalt = pin ? rand(16) : null;
+    const key = await bioKey(session.vaultId, mode, prfOut, pin ? await pinStretch(pin, pinSalt) : null);
+    return { mode, pinSalt, box: await gcmEnc(key, session.mk, 'bio|' + mode + '|' + session.vaultId) };
+  }
+  async function bioUnwrapMK(vaultId, bio, prfOut, pin) {
+    const key = await bioKey(vaultId, bio.mode, prfOut, bio.mode === 'bio+pin' ? await pinStretch(pin || '', bio.pinSalt) : null);
+    let mk;
+    try { mk = await gcmDec(key, bio.box, 'bio|' + bio.mode + '|' + vaultId); }
+    catch (e) { throw new Error(bio.mode === 'bio+pin' ? 'Wrong PIN.' : 'The biometric key did not open this vault.'); }
+    return sessionFromMK(vaultId, mk);
+  }
+  // mode 'bio+pass': the biometric key guards the Secret Key; the passphrase is still required
+  async function bioWrapSK(vaultId, prfOut, sk) {
+    return gcmEnc(await bioKey(vaultId, 'bio+pass', prfOut), enc.encode(sk), 'sk|' + vaultId);
+  }
+  async function bioUnwrapSK(vaultId, box, prfOut) {
+    try { return dec.decode(await gcmDec(await bioKey(vaultId, 'bio+pass', prfOut), box, 'sk|' + vaultId)); }
+    catch (e) { throw new Error('The biometric key did not release the Secret Key.'); }
+  }
+
   // ---- migration package: ciphertext only, never the Secret Key ----
   const boxOut = b => ({ iv: b64(b.iv), ct: b64(b.ct) });
   const boxIn = b => ({ iv: unb64(b.iv), ct: unb64(b.ct) });
@@ -326,14 +359,14 @@ const VN = (() => {
   }
 
   return { KDF_ITER, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
-    sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, packVault, makePackage, readPackage };
+    sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage };
 })();
 
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.2.1';
-const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024;
+const APP_VERSION = '0.3.0';
+const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
 // ---------- tiny DOM helpers (user text only ever goes in as text, never markup) ----------
@@ -444,8 +477,49 @@ const Store = (() => {
   return api;
 })();
 
+// ---------- biometric unlock via passkeys (WebAuthn PRF) ----------
+const BIO_LABEL = { 'bio': 'Biometrics', 'bio+pin': 'Biometrics + PIN', 'bio+pass': 'Biometrics + passphrase' };
+const Bio = {
+  async available() {
+    try { return !!(window.PublicKeyCredential && navigator.credentials && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; }
+  },
+  explain(e) {
+    const n = e && e.name;
+    if (n === 'NotAllowedError') return new Error('The biometric check was cancelled, timed out, or is blocked on this page.');
+    if (n === 'SecurityError') return new Error('Biometric unlock needs the app to be opened from its own https address.');
+    if (n === 'InvalidStateError' || n === 'NotSupportedError') return new Error('This device could not create a passkey for the vault.');
+    return e instanceof Error ? e : new Error('The biometric check failed.');
+  },
+  async enrol(v) {
+    const prfSalt = VN.rand(32);
+    let cred;
+    try {
+      cred = await navigator.credentials.create({ publicKey: {
+        rp: { name: 'Vault Notes' }, user: { id: VN.rand(16), name: 'Vault: ' + v.name, displayName: 'Vault: ' + v.name },
+        challenge: VN.rand(32), pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+        timeout: 120000, extensions: { prf: { eval: { first: prfSalt } } } } });
+    } catch (e) { throw Bio.explain(e); }
+    const ext = cred.getClientExtensionResults().prf;
+    if (!ext || ext.enabled === false) throw new Error('This device\'s passkeys cannot hold an encryption key, so biometric unlock is not possible here. A newer browser or system version may fix it.');
+    const bio = { credId: new Uint8Array(cred.rawId), prfSalt };
+    const first = ext.results && ext.results.first;
+    return { ...bio, prfOut: first ? new Uint8Array(first) : await Bio.prf(bio) };   // some devices need a second prompt
+  },
+  async prf(bio) {
+    let a;
+    try {
+      a = await navigator.credentials.get({ publicKey: { challenge: VN.rand(32), userVerification: 'required', timeout: 120000,
+        allowCredentials: [{ type: 'public-key', id: bio.credId, transports: ['internal'] }], extensions: { prf: { eval: { first: bio.prfSalt } } } } });
+    } catch (e) { throw Bio.explain(e); }
+    const r = a.getClientExtensionResults().prf;
+    if (!r || !r.results || !r.results.first) throw new Error('Your device confirmed you but did not release the key. Use the passphrase instead.');
+    return new Uint8Array(r.results.first);
+  },
+};
+
 // ---------- state ----------
-const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false };
+const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false, sk: null, usePass: false, bioTries: 0 };
 const E = { note: null, savedKey: null, savedJSON: null, isNew: false, timer: null, chain: Promise.resolve(), mode: 'edit' };
 const contentKey = n => JSON.stringify({ ...n, updated: 0 });
 
@@ -464,7 +538,7 @@ function strength(p) {
 }
 function recoverySheet(v) {
   return ['VAULT NOTES RECOVERY SHEET', '==========================', '', 'Vault name:  ' + v.name, 'Created:     ' + new Date(v.created).toDateString(), '',
-    'Secret Key:  ' + v.sk, '', v.hint ? 'Hint:        ' + v.hint : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
+    'Secret Key:  ' + (S.sk || v.sk), '', v.hint ? 'Hint:        ' + v.hint : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
     'TO OPEN THIS VAULT ON A NEW DEVICE', '1. Open the Vault Notes app (a single HTML file) in any modern browser.',
     '2. Choose "Import package" and pick the backup file for this vault.', '3. Enter the Secret Key above and the passphrase.', '',
     'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
@@ -533,15 +607,15 @@ function syncCounts() {
 }
 function setStatus(t) { const s = $('#ed-status'); if (s) s.textContent = t; }
 
-async function enterVault(vault, session) {
-  S.vault = vault; S.session = session; S.filter = { kind: 'all' }; S.q = ''; S.pane = 'list'; S.lastActive = Date.now();
+async function enterVault(vault, session, sk) {
+  S.vault = vault; S.session = session; S.sk = sk || vault.sk; S.filter = { kind: 'all' }; S.q = ''; S.pane = 'list'; S.lastActive = Date.now();
   E.note = null; E.savedKey = null; E.isNew = false;
   await loadNotes(); S.view = 'app'; render();
 }
 async function lock(opts = {}) {
   if (S.session) await saveCurrent();
   $('#modal-root').replaceChildren();
-  VN.closeSession(S.session); S.session = null; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
+  VN.closeSession(S.session); S.session = null; S.sk = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
   const pinOK = S.pin && S.vault && S.pin.vaultId === S.vault.id && S.pin.until > Date.now() && !opts.full;
   if (!pinOK) { S.pin = null; S.vault = null; }
   S.view = pinOK ? 'pin' : 'picker'; render();
@@ -567,7 +641,7 @@ async function importPackage(file) {
       h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close('skip') }, 'Skip'),
         h('button', { class: 'btn danger', onclick: () => close('replace') }, 'Replace'), h('button', { class: 'btn primary', onclick: () => close('merge') }, 'Merge'))));
     if (choice === 'merge') { await Store.putMany(items); added++; }
-    else if (choice === 'replace') { await Store.delVault(vault.id); await Store.putVault({ ...vault, sk: existing.sk, settings: existing.settings }); await Store.putMany(items); added++; }
+    else if (choice === 'replace') { await Store.delVault(vault.id); await Store.putVault({ ...vault, sk: existing.sk, settings: existing.settings, ...(existing.bio ? { bio: existing.bio } : {}) }); await Store.putMany(items); added++; }
   }
   S.vaults = await Store.vaults(); render();
   toast(added ? added + ' vault(s) imported. Open one with its Secret Key and passphrase.' : 'Nothing was imported.');
@@ -596,7 +670,8 @@ function viewPicker() {
     return h('div', { class: 'card vault' },
       h('div', { class: 'stack', style: 'gap:.25rem' },
         h('div', { class: 'name', text: v.name }),
-        h('div', { class: 'small muted' }, v.sk ? 'Secret Key saved on this device' : 'Needs its Secret Key on first open'),
+        h('div', { class: 'small muted' }, v.bio && v.bio.mode === 'bio+pass' ? 'Secret Key locked behind biometrics' : v.sk ? 'Secret Key saved on this device' : 'Needs its Secret Key on first open',
+          v.bio ? ' · ' + BIO_LABEL[v.bio.mode] : ''),
         h('div', { class: 'small ' + (days === null || days > 14 ? 'warn' : 'muted') }, days === null ? 'No backup package saved yet' : days === 0 ? 'Backed up today' : 'Last backup ' + days + ' day' + (days === 1 ? '' : 's') + ' ago')),
       h('div', { class: 'row' },
         h('button', { class: 'btn small', onclick: () => exportVaults([v]) }, 'Export'),
@@ -652,28 +727,61 @@ function viewRecovery() {
   return h('main', { class: 'screen' }, h('h1', { text: 'Save your Secret Key' }),
     h('p', { class: 'muted', text: 'This key was just generated on this device. Together with your passphrase it unlocks "' + v.name + '". You will need it to open the vault on any other device or to restore a backup.' }),
     h('div', { class: 'card' }, h('div', { class: 'sk', id: 'rc-sk', text: v.sk }),
-      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => copyText(v.sk, 'Secret Key copied') }, 'Copy key'),
+      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
         h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'))),
     h('div', { class: 'notice', text: 'If you lose this key and this device, the vault cannot be recovered by anyone. Print the sheet or store it in a second safe place.' }),
     h('label', { class: 'check', for: 'rc-chk' }, chk, 'I have saved my Secret Key somewhere other than this device.'),
     h('div', { class: 'row end' }, go));
 }
+function bioReady(v) {
+  return !!v.bio && v.bio.mode !== 'bio+pass' && !S.usePass && Date.now() - (v.bio.lastPass || 0) < BIO_PASS_DAYS * 864e5;
+}
 function viewUnlock() {
-  const v = S.vault;
+  const v = S.vault, strict = !!v.bio && v.bio.mode === 'bio+pass';
+  const back = h('button', { class: 'btn', type: 'button', onclick: () => { S.vault = null; S.askSK = false; S.usePass = false; S.view = 'picker'; render(); } }, 'Back');
+  if (bioReady(v)) {
+    const pin = v.bio.mode === 'bio+pin' && h('input', { id: 'ul-pin', type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 12 });
+    const btn = h('button', { class: 'btn primary', type: 'submit', id: 'ul-bio' }, 'Unlock with biometrics');
+    const form = h('form', { class: 'card' }, pin && h('label', {}, 'PIN', pin),
+      h('p', { class: 'small muted', text: 'Your device will ask for your face, fingerprint or screen lock.' }),
+      h('div', { class: 'row end' }, back, btn),
+      h('p', { class: 'small muted' }, h('button', { class: 'link', type: 'button', id: 'ul-usepass', onclick: () => { S.usePass = true; render(); } }, 'Use the passphrase instead')));
+    form.addEventListener('submit', busy(btn, 'Waiting for your device…', async () => {
+      if (pin && !/^\d{6,12}$/.test(pin.value)) throw new Error('Enter your 6 to 12 digit PIN.');
+      const prf = await Bio.prf(v.bio);
+      let session;
+      try { session = await VN.bioUnwrapMK(v.id, v.bio, prf, pin ? pin.value : null); }
+      catch (e) {
+        if (pin) { pin.value = ''; if (++S.bioTries >= 5) { S.usePass = true; S.bioTries = 0; render(); throw new Error('Too many wrong PINs. Enter the passphrase.'); } }
+        throw e;
+      }
+      S.bioTries = 0; await enterVault(v, session, v.sk);
+    }));
+    setTimeout(() => (pin || btn).focus(), 0);
+    return h('main', { class: 'screen' }, h('h1', { text: 'Unlock "' + v.name + '"' }), form);
+  }
+  const due = !!v.bio && !strict && !S.usePass;     // biometrics are set up, but the passphrase is due
   const pass = h('input', { id: 'ul-pass', type: 'password', autocomplete: 'current-password' });
-  const sk = (!v.sk || S.askSK) && h('input', { id: 'ul-sk', class: 'mono', placeholder: 'V1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
+  const sk = ((!v.sk && !strict) || S.askSK) && h('input', { id: 'ul-sk', class: 'mono', placeholder: 'V1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
   const btn = h('button', { class: 'btn primary', type: 'submit', id: 'ul-go' }, 'Unlock');
   const form = h('form', { class: 'card' },
-    sk && h('label', {}, 'Secret Key (needed once on this device)', sk),
+    due && h('p', { class: 'small', id: 'ul-due', text: 'The passphrase is asked for every ' + BIO_PASS_DAYS + ' days. Biometric unlock resumes after this.' }),
+    sk && h('label', {}, strict ? 'Secret Key (from your recovery sheet)' : 'Secret Key (needed once on this device)', sk),
     h('label', {}, 'Passphrase', pass),
     v.hint && h('p', { class: 'small', id: 'ul-hint' }, h('span', { class: 'muted', text: 'Hint: ' }), v.hint),
-    h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.vault = null; S.askSK = false; S.view = 'picker'; render(); } }, 'Back'), btn),
-    !sk && h('p', { class: 'small muted' }, 'Restored a backup made with a different Secret Key? ', h('button', { class: 'link', type: 'button', id: 'ul-othersk', onclick: () => { S.askSK = true; render(); } }, 'Enter that key')));
+    strict && !sk && h('p', { class: 'small muted', text: 'After the passphrase, your device will ask for your face, fingerprint or screen lock.' }),
+    h('div', { class: 'row end' }, back, btn),
+    !sk && h('p', { class: 'small muted' }, strict ? 'Biometrics not working? ' : 'Restored a backup made with a different Secret Key? ',
+      h('button', { class: 'link', type: 'button', id: 'ul-othersk', onclick: () => { S.askSK = true; render(); } }, strict ? 'Enter the Secret Key instead' : 'Enter that key')));
   form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
-    const session = await VN.openVault(v, pass.value, sk ? sk.value : v.sk);
-    if (sk) { v.sk = VN.skEncode(VN.skDecode(sk.value)); await Store.putVault(v); }
-    S.askSK = false;
-    await enterVault(v, session);
+    let skStr = sk ? sk.value : v.sk;
+    if (!sk && strict) skStr = await VN.bioUnwrapSK(v.id, v.bio.skBox, await Bio.prf(v.bio));
+    const session = await VN.openVault(v, pass.value, skStr);
+    skStr = VN.skEncode(VN.skDecode(skStr));
+    if (sk && !strict) v.sk = skStr;
+    if (v.bio) v.bio.lastPass = Date.now();
+    if ((sk && !strict) || v.bio) await Store.putVault(v);
+    await enterVault(v, session, skStr);
   }));
   setTimeout(() => (sk || pass).focus(), 0);
   return h('main', { class: 'screen' }, h('h1', { text: 'Unlock "' + v.name + '"' }), form);
@@ -692,7 +800,7 @@ function viewPin() {
       if (S.pin.tries >= 3) { S.pin = null; S.view = 'unlock'; render(); throw new Error('Too many wrong PINs. Enter the passphrase.'); }
       pin.value = ''; throw new Error('Wrong PIN. ' + (3 - S.pin.tries) + ' attempt(s) left.');
     }
-    S.pin.tries = 0; await enterVault(v, session);
+    S.pin.tries = 0; await enterVault(v, session, S.pin.sk);
   }));
   setTimeout(() => pin.focus(), 0);
   return h('main', { class: 'screen' }, h('h1', { text: '"' + v.name + '" is quick-locked' }),
@@ -903,7 +1011,7 @@ async function askPassphrase(title, note) {
 }
 async function verifyPassphrase(title, note) {
   const p = await askPassphrase(title, note); if (p == null) return null;
-  try { VN.closeSession(await VN.openVault(S.vault, p, S.vault.sk)); return p; } catch (e) { toast('That passphrase is not right.'); return null; }
+  try { VN.closeSession(await VN.openVault(S.vault, p, S.sk)); return p; } catch (e) { toast('That passphrase is not right.'); return null; }
 }
 async function openSettings() {
   await saveCurrent();
@@ -917,6 +1025,7 @@ async function openSettings() {
       h('label', {}, 'Lock automatically after no activity for', sel),
       h('h3', { text: 'Unlocking' }),
       h('div', { class: 'row' }, b('pin', S.pin ? 'Change quick-lock PIN' : 'Set a quick-lock PIN'), S.pin && b('pinoff', 'Remove PIN'), b('pass', 'Change passphrase'), b('hint', v.hint ? 'Edit hint' : 'Add a hint')),
+      h('div', { class: 'row' }, b('bio', v.bio ? 'Biometric unlock: ' + BIO_LABEL[v.bio.mode] : 'Set up biometric unlock')),
       h('p', { class: 'small muted', text: 'A PIN only re-opens the vault during this session after a quick lock. Three wrong attempts, 12 hours, or closing the page all bring back the passphrase.' }),
       h('h3', { text: 'Recovery and backup' }),
       h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('export', 'Export backup package')),
@@ -936,7 +1045,7 @@ async function openSettings() {
       return f;
     });
     if (!pin) return;
-    S.pin = { vaultId: v.id, wrap: await VN.pinWrap(S.session, pin), tries: 0, until: Date.now() + 12 * 36e5 };
+    S.pin = { vaultId: v.id, wrap: await VN.pinWrap(S.session, pin), sk: S.sk, tries: 0, until: Date.now() + 12 * 36e5 };
     return toast('PIN set for this session. "Lock" now asks for the PIN.');
   }
   if (act === 'pass') {
@@ -958,8 +1067,52 @@ async function openSettings() {
       return f;
     });
     if (!np) return;
-    v.header = await VN.changePassphrase(v, S.session, np); await Store.putVault(v);
+    v.header = await VN.changePassphrase({ ...v, sk: S.sk }, S.session, np); await Store.putVault(v);
     return toast('Passphrase changed. Export a fresh backup package now.');
+  }
+  if (act === 'bio') {
+    if (!await Bio.available()) return modal('Biometric unlock is not available here', close => h('div', { class: 'stack' },
+      h('p', { text: 'This page cannot reach a built-in face, fingerprint or screen-lock check. It works when the app is opened from its own https address on a recent phone or computer. Inside the Claude preview it is switched off.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => close() }, 'Close'))));
+    if (!await verifyPassphrase('Confirm it is you', 'Changing how this vault unlocks needs the passphrase.')) return;
+    const cur = v.bio ? v.bio.mode : 'off';
+    const pick = await modal('Biometric unlock for "' + v.name + '"', close => {
+      const opt = (id, val, title, text) => h('label', { class: 'check', for: 'bio-m-' + id }, h('input', { type: 'radio', name: 'bio-mode', id: 'bio-m-' + id, value: val, checked: cur === val }),
+        h('span', {}, h('strong', { text: title }), h('br'), h('span', { class: 'small muted', text: text })));
+      const pin = h('input', { id: 'bio-pin', type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 12, placeholder: 'Only for Biometrics + PIN' });
+      const f = h('form', { class: 'stack' },
+        opt('bio', 'bio', 'Biometrics only', 'Quickest. Face, fingerprint or screen lock opens the vault.'),
+        opt('pin', 'bio+pin', 'Biometrics + PIN', 'Both are needed. The PIN is useless without this device, so it cannot be guessed from a copy of the storage.'),
+        opt('pass', 'bio+pass', 'Biometrics + passphrase', 'Strictest. The Secret Key is locked behind biometrics and the passphrase is needed every time.'),
+        opt('off', 'off', 'Off', 'Passphrase only.'),
+        h('label', {}, 'PIN (6 to 12 digits)', pin),
+        h('p', { class: 'small muted', text: 'The passphrase always works as a fallback, and the first two options ask for it every ' + BIO_PASS_DAYS + ' days. This creates a passkey on this device only; other devices are set up separately.' }),
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'bio-save' }, 'Save')));
+      f.addEventListener('submit', async e => {
+        e.preventDefault();
+        const mode = (f.querySelector('input[name=bio-mode]:checked') || {}).value;
+        if (!mode) return toast('Choose an option.');
+        if (mode === 'bio+pin' && !/^\d{6,12}$/.test(pin.value)) return toast('Use 6 to 12 digits for the PIN.');
+        if (mode === 'off') return close({ mode });
+        const btn = $('#bio-save'); btn.disabled = true; btn.textContent = 'Waiting for your device…';
+        try { close({ mode, pin: pin.value, en: await Bio.enrol(v) }); }       // called straight from the tap, as browsers require
+        catch (err) { toast(err.message); if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Save'; } }
+      });
+      return f;
+    });
+    if (!pick) return;
+    const wasStrict = v.bio && v.bio.mode === 'bio+pass';
+    if (pick.mode === 'off') {
+      if (!v.bio) return;
+      if (wasStrict) v.sk = S.sk;
+      delete v.bio; await Store.putVault(v);
+      return toast('Biometric unlock turned off. You can delete the passkey "Vault: ' + v.name + '" in your device\'s password settings.');
+    }
+    const base = { credId: pick.en.credId, prfSalt: pick.en.prfSalt, lastPass: Date.now() };
+    if (pick.mode === 'bio+pass') { v.bio = { ...base, mode: 'bio+pass', skBox: await VN.bioWrapSK(v.id, pick.en.prfOut, S.sk) }; v.sk = null; }
+    else { const w = await VN.bioWrapMK(S.session, pick.en.prfOut, pick.mode === 'bio+pin' ? pick.pin : null); v.bio = { ...base, mode: w.mode, box: w.box, pinSalt: w.pinSalt }; if (wasStrict) v.sk = S.sk; }
+    await Store.putVault(v);
+    return toast('Biometric unlock is on: ' + BIO_LABEL[v.bio.mode] + '.');
   }
   if (act === 'hint') {
     const ht = await modal('Passphrase hint', close => {
@@ -980,19 +1133,22 @@ async function openSettings() {
       'Backup packages you saved earlier still need the OLD key, so keep it with them or replace those backups.',
       'Other devices keep using the old key until you import a fresh package there and enter the new key.'], 'Continue')) return;
     const cur = await verifyPassphrase('Enter the passphrase', 'Needed to lock the vault with the new Secret Key.'); if (!cur) return;
-    const nk = await VN.changeSecretKey(v, S.session, cur);
-    v.header = nk.header; v.sk = nk.sk; await Store.putVault(v);
+    const nk = await VN.changeSecretKey({ ...v, sk: S.sk }, S.session, cur);
+    const wasStrict = v.bio && v.bio.mode === 'bio+pass';
+    if (wasStrict) delete v.bio;       // the old key was the one locked behind biometrics
+    v.header = nk.header; v.sk = nk.sk; S.sk = nk.sk; await Store.putVault(v);
+    if (wasStrict) toast('Biometric unlock was turned off because it guarded the old key. Set it up again in Settings.');
     return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: v.sk }),
       h('div', { class: 'notice', text: 'Save this now and destroy the old recovery sheet. Backup packages made before this moment still need the old key, so export a fresh package too.' }),
       h('label', { class: 'check', for: 'newsk-ok' }, h('input', { type: 'checkbox', id: 'newsk-ok', onchange: e => { $('#newsk-done').disabled = !e.target.checked; } }), 'I have saved the new Secret Key somewhere other than this device.'),
-      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(v.sk, 'Secret Key copied') }, 'Copy key'),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
         h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'),
         h('button', { class: 'btn primary', id: 'newsk-done', disabled: true, onclick: () => close() }, 'Done'))), { sticky: true });
   }
   if (act === 'sk') {
     if (!await verifyPassphrase('Confirm it is you', 'Enter the passphrase to show the Secret Key.')) return;
-    return modal('Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', text: v.sk }),
-      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(v.sk, 'Secret Key copied') }, 'Copy key'),
+    return modal('Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'sk-val', text: S.sk }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
         h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'),
         h('button', { class: 'btn primary', onclick: () => close() }, 'Done'))));
   }
