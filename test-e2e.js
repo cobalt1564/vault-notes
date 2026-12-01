@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.4.2'));
+  assert((await page.textContent('body')).includes('v0.4.3'));
   await shot('1-picker-empty');
 
   // create: weak passphrase refused, hint containing passphrase refused
@@ -259,6 +259,20 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   await page.click('#lock'); await page.click('[data-open="' + fid + '"]'); await page.click('#ul-usepass'); assert((await page.textContent('#ul-hint')).includes('set straight after creating'));
   await page.fill('#ul-pass', FP); await page.click('#ul-go'); await page.waitForSelector('#new-note');
   step('biometrics and hint set right after creating a vault are still in force after locking');
+
+  // delete a vault from the first screen, without unlocking it
+  await page.click('#lock'); await page.waitForSelector('[data-remove="' + fid + '"]');
+  const before = await page.locator('[data-open]').count();
+  await page.click('[data-remove="' + fid + '"]'); assert((await page.textContent('#del-backup')).includes('No backup package'));
+  await page.fill('#del-name', 'wrong name'); await page.click('#del-go');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('did not match'));
+  assert.strictEqual(await page.locator('[data-open]').count(), before, 'wrong name deletes nothing');
+  await page.click('[data-remove="' + fid + '"]'); await page.fill('#del-name', 'Fresh'); await page.click('#del-go');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('was deleted from this device'));
+  assert.strictEqual(await page.locator('[data-open]').count(), before - 1);
+  assert.strictEqual(await page.evaluate(async id => (await Store.allItems(id)).length + (await Store.vaults()).filter(v => v.id === id).length, fid), 0, 'vault record and items are gone');
+  await page.setViewportSize({ width: 390, height: 800 }); await shot('10-picker');
+  step('a vault can be deleted from the first screen after typing its name; a wrong name deletes nothing');
 
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
   console.log('ALL E2E CHECKS PASSED');

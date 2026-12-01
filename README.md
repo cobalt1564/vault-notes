@@ -2,7 +2,7 @@
 
 Encrypted, local-only notes in a single HTML file. No server, no account. Notes and files are encrypted in the browser before they are stored on the device, and nothing is sent anywhere.
 
-**Status:** personal project, version 0.4.2. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
+**Status:** personal project, version 0.4.3. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
 
 ## Use it
 
