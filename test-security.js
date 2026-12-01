@@ -98,6 +98,34 @@ const fs = require('fs'), path = require('path'), http = require('http');
   await page.keyboard.press('Escape');
   step('with "do not keep the Secret Key" on, storage holds no key, every unlock needs it, and a wrong key is refused');
 
+  // ---- re-keying: everything moves to a fresh vault with a new underlying key ----
+  const attach = Buffer.from('ATTACHMENT-BYTES-'.repeat(500));
+  await page.click('text=Keep me'); await page.click('summary:has-text("Files and photos")'); await page.setInputFiles('#att-file', { name: 'deed.bin', mimeType: 'application/octet-stream', buffer: attach });
+  await page.waitForFunction(() => [...S.notes.values()].some(n => n.atts.length === 1)); await page.waitForFunction(() => document.querySelector('#ed-status').textContent === 'Saved and encrypted', null, { timeout: 15000 });
+  const before = await page.evaluate(async () => ({ id: S.vault.id, count: (await Store.allItems(S.vault.id)).filter(r => r.type !== 'tomb').length, key: S.keys.me.keys, notes: [...S.notes.values()].map(n => n.title + '=' + n.body).sort() }));
+  await page.click('#settings'); await page.click('#set-rekey'); await page.click('#warn-ok'); await page.fill('#ask-pass', pass); await page.click('.modal button[type=submit]');
+  await page.waitForSelector('#rk-1'); await page.fill('#rk-1', pass); await page.fill('#rk-2', pass); await page.click('#rk-go'); await toast('current passphrase');
+  await page.click('#rk-suggest'); const pass2 = await page.inputValue('#rk-1'); assert.strictEqual(pass2.split(' ').length, 6); await page.click('#rk-go');
+  await page.waitForSelector('#rc-sk', { timeout: 120000 }); const sk2 = await page.textContent('#rc-sk'); assert(/^V1-/.test(sk2) && sk2 !== sk, 'a new Secret Key');
+  await page.check('#rc-chk'); await page.click('#rc-go'); await page.waitForSelector('#new-note');
+  const now = await page.evaluate(async () => {
+    const note = [...S.notes.values()].find(n => n.title === 'Keep me'), rec = await Store.get(note.atts[0].id);
+    return { id: S.vault.id, name: S.vault.name, count: (await Store.allItems(S.vault.id)).length, key: S.keys && S.keys.me.keys, keysId: S.keys && S.keys.id, notes: [...S.notes.values()].map(n => n.title + '=' + n.body).sort(),
+      file: new TextDecoder().decode(await VN.openItem(S.session, rec)), names: S.vaults.map(v => v.name).sort(), noteIds: [...S.notes.keys()] };
+  });
+  assert.notStrictEqual(now.id, before.id); assert.strictEqual(now.name, 'Audit'); assert.deepStrictEqual(now.names, ['Audit', 'Audit (old)']); assert.strictEqual(now.count, before.count, 'every item was copied, saved versions included');
+  assert.deepStrictEqual(now.notes, before.notes); assert.strictEqual(now.file, attach.toString()); assert.strictEqual(now.key, before.key, 'the personal key came across'); assert.strictEqual(now.keysId, 'keys-' + now.id);
+  // the old credentials open the old vault only; the new vault's stored data shares nothing with the old one
+  const shared = await page.evaluate(async ([a, b]) => { const hex = r => r.ct ? Array.from(r.ct.subarray(0, 24)).join(',') : ''; const A = new Set((await Store.allItems(a)).map(hex)); return (await Store.allItems(b)).filter(r => A.has(hex(r))).length; }, [before.id, now.id]); assert.strictEqual(shared, 0);
+  const cross = await page.evaluate(async ([oldPass, oldSk]) => { try { await VN.openVault(S.vault, oldPass, oldSk); return 'opened'; } catch (e) { return e.message; } }, [pass, sk]); assert(/do not open/.test(cross), 'old passphrase and Secret Key do not open the new vault');
+  const cross2 = await page.evaluate(async ([oldPass, newSk]) => { try { await VN.openVault(S.vault, oldPass, newSk); return 'opened'; } catch (e) { return e.message; } }, [pass, sk2]); assert(/do not open/.test(cross2));
+  await page.click('#lock'); await page.waitForSelector('[data-open]');
+  await page.click('[data-open="' + now.id + '"]'); await page.fill('#ul-pass', pass2); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 }); assert.strictEqual(await page.evaluate(() => S.notes.size), 2);
+  await page.click('#lock'); await page.waitForSelector('[data-open]');
+  await page.click('[data-open="' + before.id + '"]'); await page.fill('#ul-pass', pass); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 });
+  assert.deepStrictEqual(await page.evaluate(() => [...S.notes.values()].map(n => n.title + '=' + n.body).sort()), before.notes, 'the old vault is untouched apart from its name');
+  step('re-keying copies every note, file, version and the personal key into a new vault with a new key, Secret Key and passphrase; the old one is kept');
+
   assert.deepStrictEqual(errors, [], 'page errors: ' + errors.join(' | '));
   await browser.close(); server.close();
   console.log('ALL SECURITY CHECKS PASSED');

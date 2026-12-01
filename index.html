@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-VmiX+9KLGu64hkj+FZr0qhGpdrbxX2EA7WcrJJ92HdM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-To+b6d2c1+FPgS80smFg7Il2xFbvrSZryO4Twds3svs=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-VmiX+9KLGu64hkj+FZr0qhGpdrbxX2EA7WcrJJ92HdM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-uihjiV/meX+u/4GBcU18vMrRA89PUF1wHb2hdUbqznI=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -1555,7 +1555,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.17.0';
+const APP_VERSION = '0.18.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -2380,7 +2380,7 @@ async function openSettings() {
             h('p', { class: 'small muted', id: 'set-abstate', text: 'Keep a backup file up to date in a folder you choose. It is rewritten a few seconds after every change and holds the same encrypted contents as an exported package. A folder inside Dropbox, OneDrive or iCloud Drive carries it off this computer too.' }),
             h('div', { class: 'row' }, b('abdir', 'Choose a backup folder'))),
       h('h3', { text: 'Vault' }),
-      h('div', { class: 'row' }, b('rename', 'Rename'), b('delete', 'Delete vault', 'danger')),
+      h('div', { class: 'row' }, b('rename', 'Rename'), b('rekey', 'Re-key (move to a fresh vault)'), b('delete', 'Delete vault', 'danger')),
       h('p', { class: 'small muted', text: est }),
       h('p', { class: 'small muted mono', id: 'set-about', text: 'Vault Notes v' + APP_VERSION + ' · format v' + v.header.v + ' · AES-256-GCM · ' + kdfLabel(v.header.kdf) }),
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => close() }, 'Done')));
@@ -2455,6 +2455,58 @@ async function openSettings() {
     toast('Upgrading…');
     v.header = await VN.upgradeKdf({ ...v, sk: S.sk }, S.session, cur); await Store.putVault(v); await touchMeta();
     return toast('Upgraded to Argon2id. Export a fresh backup package now.');
+  }
+  if (act === 'rekey') {
+    if (!await warnBox('Move everything to a fresh vault?', [
+      'Use this if someone may have learned this vault\'s passphrase or Secret Key. Changing them is not enough on its own, because the key underneath stays the same.',
+      'A new vault is made with a new underlying key, a new Secret Key and a new passphrase, and every note, file and saved version is copied into it and encrypted afresh.',
+      'The old vault is kept, renamed "(old)", until you delete it. Nothing is removed for you.',
+      'Afterwards: add the new vault to your other devices, set up Dropbox sync and biometrics again, then delete the old vault everywhere, including its folder in Dropbox.'], 'Continue')) return;
+    const cur = await verifyPassphrase('Confirm it is you', 'Enter the current passphrase.'); if (!cur) return;
+    const np = await modal('Passphrase for the new vault', close => {
+      const a = h('input', { id: 'rk-1', type: 'password', autocomplete: 'new-password' }), b2 = h('input', { id: 'rk-2', type: 'password', autocomplete: 'new-password' }), hint = h('div', { class: 'small muted' });
+      a.addEventListener('input', () => { hint.textContent = a.value ? strength(a.value).label : ''; });
+      const f = h('form', { class: 'stack' }, h('p', { class: 'muted', text: 'Choose a passphrase you have not used for this vault before.' }),
+        h('div', {}, h('button', { class: 'btn small', type: 'button', id: 'rk-suggest', onclick: () => { const g = Tools.passphrase(WORDS, 6).text; a.value = b2.value = g; a.type = b2.type = 'text'; hint.textContent = 'Suggested: write it down before continuing.'; } }, 'Suggest a strong one')),
+        h('label', {}, 'New passphrase', a), hint, h('label', {}, 'Type it again', b2),
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn danger', type: 'submit', id: 'rk-go' }, 'Make the new vault')));
+      f.addEventListener('submit', e => { e.preventDefault(); const st = strength(a.value); if (!st.ok) return toast(st.label); if (a.value !== b2.value) return toast('The two passphrases do not match.');
+        if (a.value.normalize('NFKC') === cur.normalize('NFKC')) return toast('That is the current passphrase. Choose a different one.'); close(a.value); });
+      return f; });
+    if (!np) return;
+    await saveCurrent();
+    let made = null;
+    try {
+      toast('Copying everything into the new vault…');
+      const te = new TextEncoder(), td = new TextDecoder();
+      const { vault: nv, session: ns } = await VN.createVault(v.name, np); made = nv;
+      nv.settings = { ...v.settings }; if (v.dropboxKey) nv.dropboxKey = v.dropboxKey;
+      await Store.putVault(nv);
+      const nctx = { store: Store, vault: nv, session: ns, device: DEVICE, saveVault: () => Store.putVault(nv) };
+      await Sync.migrate(nctx);
+      const all = (await Store.allItems(v.id)).filter(r => r.type !== 'tomb');
+      // every item gets a new id in the new vault; notes and saved versions are rewritten to point at the new ids of their files
+      const ids = new Map(all.map(r => [r.id, r.id === 'keys-' + v.id ? 'keys-' + nv.id : VN.uuid()])), m = id => ids.get(id) || id;
+      const fix = n => { if (n && typeof n === 'object') { n.id = m(n.id); for (const a of n.atts || []) a.id = m(a.id); } return n; };
+      let skipped = 0;
+      for (const r of all) {
+        let bytes; try { bytes = await VN.openItem(S.session, r); } catch (e) { skipped++; continue; }
+        if (r.type === 'note') bytes = te.encode(JSON.stringify(fix(JSON.parse(td.decode(bytes)))));
+        else if (r.type === 'ver') { const o = JSON.parse(td.decode(bytes)); fix(o.note); bytes = te.encode(JSON.stringify(o)); }
+        const id = m(r.id);
+        await Sync.put(nctx, { id, type: r.type, ref: r.ref ? m(r.ref) : '', ...(await VN.sealItem(ns, id, r.type, bytes)) });
+      }
+      const copied = (await Store.allItems(nv.id)).length;
+      if (copied !== all.length - skipped) throw new Error('the copy came out incomplete');
+      v.name = (v.name.replace(/ \(old\)$/, '').slice(0, 54) + ' (old)'); await Store.putVault(v); await touchMeta();
+      await lock({ full: true });
+      S.vaults = await Store.vaults(); S.vault = S.vaults.find(x => x.id === nv.id) || nv; S.session = ns; S.view = 'recovery'; render();
+      toast('New vault ready with ' + copied + ' item' + (copied === 1 ? '' : 's') + (skipped ? ' (' + skipped + ' unreadable item' + (skipped === 1 ? ' was' : 's were') + ' left behind)' : '') + '. Save its new Secret Key now. The old vault is still on this device as "' + v.name + '".');
+    } catch (e) {
+      if (made) { try { await Store.delVault(made.id); } catch (x) {} }
+      toast('Re-keying did not finish, and nothing was changed: ' + ((e && e.message) || 'unknown problem') + '.');
+    }
+    return;
   }
   if (act === 'forgetsk') {
     if (v.forgetSK) { v.forgetSK = false; if (!(v.bio && v.bio.mode === 'bio+pass')) v.sk = S.sk; await Store.putVault(v); toast('The Secret Key is kept on this device again.'); return openSettings(); }

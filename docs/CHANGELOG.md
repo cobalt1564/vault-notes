@@ -4,7 +4,27 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.15.1.
+**Release status:** the live web app is at 0.18.0.
+
+## 0.18.0 (1 Dec 2026) Re-key a vault
+- Settings has "Re-key (move to a fresh vault)". It makes a new vault with a new underlying key, a new Secret Key and a new passphrase, and copies every note, file, saved version and the personal key into it, encrypted afresh.
+- For use when the passphrase or Secret Key may have been learned by someone: changing them alone keeps the same underlying key.
+- The old vault is kept, renamed "(old)", until you delete it. Dropbox sync and biometrics are set up again on the new vault, and other devices add it as a new vault.
+
+## 0.17.0 (1 Dec 2026) Pairing safety words; Secret Key not kept on a device
+- After two devices pair, both show the same four words. If they differ, a pairing code was swapped on the way and the connection should be dropped. Shown in the Send tab and at the end of a device-to-device sync.
+- New per-device setting: "Do not keep the Secret Key on this device". The key is then asked for at every unlock and no copy sits in browser storage. Not combinable with biometric unlock (the "Biometrics + passphrase" mode already protects the key).
+
+## 0.16.0 (1 Dec 2026) Fixes from a security review
+- **Fixed:** a decrypted message, a Secret Key placed in the splitter, or split pieces stayed visible in the Tools tab after the vault locked. Locking now clears them.
+- **Fixed:** the passphrase strength meter rated passwords like a word plus a year plus a symbol as good. Words, years, runs and repeats are now scored as guessable, and such passwords are refused.
+- **Fixed:** merging a backup package into a vault already on the device accepted entries without checking them, so a doctored file could overwrite or delete notes on that device. The package is now held aside until the vault is unlocked, and every entry is verified against the vault's key first.
+- **Fixed:** the photo detail remover kept data it did not recognise, including content-credentials records in PNG and WebP and an embedded preview in some JPEGs. It now keeps only what the picture needs.
+- A content security policy now lets only the app's own scripts run and only allows connections to Dropbox's API.
+- The clipboard is cleared on return to the app if it could not be cleared in the background.
+- Files and vault headers asking for extreme key-stretching settings (more than 256 MiB) are refused instead of freezing the tab.
+- Split pieces no longer reveal the length of the secret (new piece format `VNS2`; older `VNS1` pieces still rejoin).
+- Needs iOS 16 or later for Argon2id vaults, because of the security policy.
 
 ## 0.15.1 (1 Dec 2026)
 - The "Connect Dropbox" screen is rewritten as two parts with numbered steps: making the Dropbox folder (once ever) and connecting a device (once per device). It links straight to the Dropbox App Console, says which buttons to press and which to ignore, and explains the approval screen.

@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.15.1** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.18.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -29,6 +29,8 @@ Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.co
 | Files tab | Lives in the same page as Notes, as a separate module that never touches vault keys or storage. Passphrase only, no Secret Key, because archives are opened elsewhere. Stores nothing. |
 | Self-extracting files | Not built. A Windows `.exe` is impractical, and a self-decrypting HTML file is blocked or distrusted by email systems; both ends can open the app's address instead. |
 | Hosting | Nothing else should be published under `cobalt1564.github.io`: browsers share a site's storage across every page at that address. |
+| Re-keying | Changing the passphrase or Secret Key re-wraps the same master key. "Re-key" instead builds a new vault (new id, master key, Secret Key, passphrase), copies every item across under new ids and re-encrypts it; the old vault is renamed and left for the user to delete. |
+| Secret Key on device | Kept in browser storage by default so only the passphrase is typed. Per device it can be withheld ("ask every time"), or locked behind biometrics in the Biometrics + passphrase mode. |
 | Versioning | Every change gets a version number, a changelog entry and its own commit. Releases to the live app wait for a confirmed backup when stored data changes shape. |
 
 ## Where it runs
@@ -75,6 +77,10 @@ Dropbox sees file sizes, counts, change times and the vault's name and hint. It 
 
 **Device-to-device:** a WebRTC data channel with no relay servers configured. Pairing codes are the browser's connection description, compressed; they carry the key fingerprints that authenticate the channel. Each side sends its list of stamps, requests what it needs, and merges with the same engine.
 
+**Pairing check.** Each side hashes the two DTLS certificate fingerprints from the local and remote connection descriptions (sorted, SHA-256) and shows four words from the EFF list (about 52 bits). A swapped pairing code gives each side a different pair of fingerprints, so the words differ.
+
+**Importing a package into an existing vault.** The package's items are stored under a separate `pending:<vaultId>` key and applied at the next unlock through the same merge as sync: each stamped entry must carry a valid signature; entries from packages older than change stamps are accepted only if absent locally and they decrypt under the vault key.
+
 ## Automatic backup file
 
 Uses the browser's File System Access feature (Chrome and Edge on desktop). The chosen folder's handle is stored with the vault record on that device. The app writes `vault-notes-<name>-backup.json`, an ordinary package, about 8 seconds after any change, after a sync brings changes in, and before locking. The browser replaces the file only once the new one is completely written. On the first write of a day the existing file is copied to `…-backup-previous.json`. The browser may ask for folder permission again in a new session; the app then shows "Resume backup".
@@ -107,14 +113,18 @@ A registry of small utilities, none of which store or send anything.
 
 - **Passphrase generator.** Words drawn from the EFF large list (7,776 words, 12.9 bits each) using rejection sampling over `crypto.getRandomValues`, so every word is equally likely. Strength is reported in bits.
 - **File fingerprint checker.** Streaming SHA-256 (hash-wasm), compared against a pasted value or between two files.
-- **Split a secret.** Shamir's secret sharing over GF(256) (polynomial 0x11b), one polynomial per byte, random coefficients from `crypto.getRandomValues`. A 4-byte SHA-256 checksum is appended to the secret before splitting so a wrong rebuild is detected. Piece format: `VNS1.<set>.<k>.<n>.<x>.<length>.<base32 data>.<check>`; the check catches typing mistakes in a single piece. Limits: 4,000 bytes, 2 to 16 pieces (the screen offers 2 to 8).
-- **Photo detail remover.** JPEG: drops APP1 (EXIF, XMP), APP13, comments, other APPn segments and anything after the end-of-image marker; keeps JFIF, the colour profile, Adobe APP14 and a new minimal EXIF holding only orientation when it is not upright. PNG: drops tEXt, zTXt, iTXt, eXIf, tIME and trailing data. WebP: drops EXIF and XMP chunks and clears their flags. Image data is copied byte for byte. Other formats are redrawn on a canvas and saved as JPEG at quality 0.92.
+- **Split a secret.** Shamir's secret sharing over GF(256) (polynomial 0x11b), one polynomial per byte, random coefficients from `crypto.getRandomValues`. A 4-byte SHA-256 checksum is appended to the secret before splitting so a wrong rebuild is detected. Piece format: `VNS1.<set>.<k>.<n>.<x>.<length>.<base32 data>.<check>`; the check catches typing mistakes in a single piece. The secret is padded to a multiple of 32 bytes before splitting so pieces do not reveal its length (format `VNS2`; `VNS1` is still read). Limits: 4,000 bytes, 2 to 16 pieces (the screen offers 2 to 8).
+- **Photo detail remover.** JPEG: drops APP1 (EXIF, XMP), APP13, comments, other APPn segments and anything after the end-of-image marker; keeps JFIF, the colour profile, Adobe APP14 and a new minimal EXIF holding only orientation when it is not upright. PNG: drops tEXt, zTXt, iTXt, eXIf, tIME and trailing data. WebP: drops EXIF and XMP chunks and clears their flags. Only blocks on a keep-list survive (PNG: image, palette, transparency, colour and animation chunks; WebP: VP8, VP8L, VP8X, ALPH, ANIM, ANMF, ICCP; JPEG APP0 only when it is JFIF), so unknown data such as C2PA content credentials is dropped. Image data is copied byte for byte. Other formats are redrawn on a canvas and saved as JPEG at quality 0.92.
 - **Keys and signatures.** A person's key is two P-256 pairs: ECDH for encryption, ECDSA for signing. Public card: `VNK1.<name>.<both public keys, 130 bytes>.<check>`. Fingerprint: first 80 bits of SHA-256 of the 130 bytes. Encrypting for a key: one-time ECDH pair, HKDF-SHA-256 with a random 32-byte salt and info bound to both public keys, giving a 256-bit key; a 113-byte header (`VNPK1`, recipient id, one-time public key, salt) is followed by an ordinary Files archive keyed by it (`.vnpk`; text uses the same bytes in an armoured block). Signature: `VNSIG1.<signer keys>.<64-byte ECDSA/SHA-256 signature>.<time>` over a string naming the kind (file or text), the time and the SHA-256 of the content; signed text is normalised for line endings and trailing spaces first. Encryption for a key does not identify the sender. Not post-quantum.
   The key pair and the list of people are one record per vault, stored as a note with `kind: 'keys'` and a fixed id, hidden from the notes list, so it is encrypted, synced and backed up by the existing machinery.
 
 ## Two-factor codes
 
 A sensitive field with `kind: 'totp'` holds a base32 setup key or an otpauth:// link. Codes follow RFC 6238 (HMAC via Web Crypto; 6 to 8 digits; SHA-1, SHA-256 or SHA-512; period 5 to 300 seconds) and are recomputed each second while visible.
+
+## Page hardening
+
+A content security policy is written into the page at build time: `default-src 'none'`, script hashes for the file's own script blocks plus `wasm-unsafe-eval` (for Argon2id and SHA-256), inline styles, `blob:` and `data:` images, and connections only to `api.dropboxapi.com` and `content.dropboxapi.com`. Locking a vault clears everything the Tools tab took from it. Key-stretching settings read from a vault header or an archive are bounded (Argon2id up to 256 MiB and 10 passes; PBKDF2 up to 10 million rounds). The passphrase estimate scores dictionary words, years, sequences and repeats as guessable.
 
 ## Storage layout (IndexedDB version 2)
 
@@ -125,7 +135,7 @@ Browser limits: Chrome and Safari allow a site up to about 60% of the disk; Fire
 
 ## Tests
 
-Fourteen suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers.
+Fifteen suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
 
 ## Not built yet
 
@@ -137,7 +147,9 @@ Fourteen suites: encryption core; sync engine with simulated devices; the Files 
 
 ## Known limits
 
-- Unreviewed code. Standard primitives and widely used libraries, but no independent security audit.
+- Unreviewed code. Standard primitives and widely used libraries, but no independent security audit. A self-review was done at 0.15.1 and its findings fixed in 0.16.0 to 0.18.0.
+- The page is fetched from GitHub Pages each time it is opened, so control of the GitHub account is control of the app. Two-factor sign-in on that account is the mitigation; nothing in the code can close this.
+- Personal keys have no expiry or revocation. Dropbox sees each vault's name and hint, and its own version history may keep old encrypted copies of deleted notes. A storage service could move text between a vault's name and hint without detection (cosmetic).
 - Not yet tried for real: Dropbox's live service, device-to-device between two physical devices, QR scanning with a camera (pairing codes and text), the real folder and save choosers (automatic backup and the Files tab), file transfer between two physical devices, biometrics beyond one iPhone, Argon2id speed on older phones.
 - If two devices change the key record (for example each adds a person) before syncing, the newer change wins and the other is not merged.
 - Keys use P-256, which a large quantum computer could break; vault encryption does not depend on it.
