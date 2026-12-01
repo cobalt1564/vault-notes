@@ -60,10 +60,12 @@ const Tools = (() => {
     if (!secret.length) throw new Error('There is nothing to split yet.');
     if (secret.length > 4000) throw new Error('That is too long to split. Keep it under about 4,000 characters.');
     if (!(k >= 2 && n >= k && n <= 16)) throw new Error('Choose between 2 and 16 pieces, with at least 2 needed.');
-    const body = new Uint8Array(secret.length + 4); body.set(secret); body.set((await sha(secret)).subarray(0, 4), secret.length);
+    // padded to a multiple of 32 bytes (a 0x80 marker, then zeros) so a piece does not reveal how long the secret is
+    const padded = new Uint8Array(Math.ceil((secret.length + 1) / 32) * 32); padded.set(secret); padded[secret.length] = 0x80;
+    const body = new Uint8Array(padded.length + 4); body.set(padded); body.set((await sha(padded)).subarray(0, 4), padded.length); padded.fill(0);
     const set = hex(C.getRandomValues(new Uint8Array(3))), shares = splitBytes(body, n, k), out = [];
     for (let i = 0; i < n; i++) {
-      const head = ['VNS1', set, k, n, i + 1, body.length, b32(shares[i]).match(/.{1,5}/g).join('-')].join('.');
+      const head = ['VNS2', set, k, n, i + 1, body.length, b32(shares[i]).match(/.{1,5}/g).join('-')].join('.');
       out.push(head + '.' + hex((await sha(te.encode(head.replace(/-/g, '')))).subarray(0, 2)));
     }
     body.fill(0);
@@ -71,16 +73,16 @@ const Tools = (() => {
   }
   async function joinShares(blob) {
     const raw = String(blob || '').toUpperCase().replace(/[^0-9A-Z.]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
-    const found = raw.split('VNS1.').slice(1).map(s => 'VNS1.' + s);
-    if (!found.length) throw new Error('No pieces found. Each piece starts with "VNS1." Paste them in whole.');
+    const found = raw.split(/(?=VNS[12]\.)/).filter(s => /^VNS[12]\./.test(s));
+    if (!found.length) throw new Error('No pieces found. Each piece starts with "VNS2." Paste them in whole.');
     const pieces = new Map(); let meta = null;
     for (const [idx, pc] of found.entries()) {
       const f = pc.split('.');
       if (f.length < 8) throw new Error('Piece ' + (idx + 1) + ' is incomplete. Paste the whole piece.');
-      const [, set, k, n, x, len, data, chk] = f;
+      const [ver, set, k, n, x, len, data, chk] = f;
       if (hex((await sha(te.encode(f.slice(0, 7).join('.')))).subarray(0, 2)) !== chk.slice(0, 4)) throw new Error('Piece ' + (idx + 1) + ' has a typo in it. Check it against the original.');
-      const m = { set, k: +k, n: +n, len: +len };
-      if (meta && (meta.set !== m.set || meta.k !== m.k || meta.len !== m.len)) throw new Error('These pieces come from different secrets. Use pieces from the same set (they share the code "' + meta.set + '").');
+      const m = { set, k: +k, n: +n, len: +len, ver };
+      if (meta && (meta.ver !== m.ver || meta.set !== m.set || meta.k !== m.k || meta.len !== m.len)) throw new Error('These pieces come from different secrets. Use pieces from the same set (they share the code "' + meta.set + '").');
       meta = meta || m;
       let y; try { y = unb32(data, m.len); } catch (e) { throw new Error('Piece ' + (idx + 1) + ' is damaged.'); }
       if (!(+x >= 1 && +x <= 255)) throw new Error('Piece ' + (idx + 1) + ' is damaged.');
@@ -90,7 +92,9 @@ const Tools = (() => {
     const body = joinBytes([...pieces.entries()].slice(0, meta.k).map(([x, y]) => ({ x, y })));
     const secret = body.subarray(0, body.length - 4), want = (await sha(secret)).subarray(0, 4);
     if (!want.every((b, i) => b === body[body.length - 4 + i])) throw new Error('The pieces did not fit together. One of them may belong to another secret.');
-    try { return td.decode(secret); } finally { body.fill(0); }
+    let end = secret.length;
+    if (meta.ver === 'VNS2') { end = secret.lastIndexOf(0x80); if (end < 0) throw new Error('The pieces did not fit together. One of them may belong to another secret.'); }
+    try { return td.decode(secret.subarray(0, end)); } finally { body.fill(0); }
   }
   // ---- two-factor codes (TOTP, RFC 6238) ----
   // Accepts a setup key (base32, spaces and dashes ignored) or a whole otpauth:// link.

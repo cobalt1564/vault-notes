@@ -71,6 +71,22 @@ for (const f of ['a.webp', 'lossless.webp']) {
 }
 c = clean('plain.webp'); assert.deepStrictEqual(c.r.found, []); assert.strictEqual(c.after.pixels, c.before.pixels);
 
+// anything the cleaner does not recognise is dropped, not kept: provenance records, private blocks, embedded previews
+const crcT = (() => { const t = []; for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc = b => { let c = 0xffffffff; for (const x of b) c = crcT[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const chunk = (type, data) => { const td = Buffer.concat([Buffer.from(type), data]), o = Buffer.alloc(8 + td.length); o.writeUInt32BE(data.length, 0); td.copy(o, 4); o.writeUInt32BE(crc(td), 4 + td.length); return o; };
+const plainPng = fs.readFileSync(path.join(tmp, 'clean-a.png')), iend = plainPng.length - 12;
+fs.writeFileSync(path.join(tmp, 'extra.png'), Buffer.concat([plainPng.subarray(0, 33), chunk('caBX', Buffer.from('PROVENANCEMARKER signed by Jane')), chunk('prVW', Buffer.from('PRIVATEMARKER')), plainPng.subarray(33, iend), plainPng.subarray(iend)]));
+c = clean('extra.png'); assert(!c.buf.includes('PROVENANCEMARKER') && !c.buf.includes('PRIVATEMARKER')); assert.strictEqual(c.after.pixels, c.before.pixels);
+assert(c.r.found.includes('content credentials (who made or edited it)') && c.r.found.includes('other embedded data')); assert(c.buf.equals(plainPng), 'back to exactly the clean picture');
+const wp = fs.readFileSync(path.join(tmp, 'clean-a.webp')), extra = Buffer.concat([Buffer.from('C2PA'), Buffer.from([16, 0, 0, 0]), Buffer.from('PROVENANCEMARKER')]);
+const wp2 = Buffer.concat([wp, extra]); wp2.writeUInt32LE(wp2.length - 8, 4); fs.writeFileSync(path.join(tmp, 'extra.webp'), wp2);
+c = clean('extra.webp'); assert(!c.buf.includes('PROVENANCEMARKER')); assert.strictEqual(c.after.pixels, c.before.pixels); assert(c.buf.equals(wp));
+const pj = fs.readFileSync(path.join(tmp, 'plain.jpg')), jfxx = Buffer.concat([Buffer.from([0xff, 0xe0, 0x00, 0x18]), Buffer.from('JFXX\0\x13THUMBMARKER12345')]);
+fs.writeFileSync(path.join(tmp, 'thumb.jpg'), Buffer.concat([pj.subarray(0, 20), jfxx, pj.subarray(20)]));
+assert.strictEqual(pj.readUInt16BE(4), 16, 'test assumes a standard 16-byte JFIF header');
+c = clean('thumb.jpg'); assert(!c.buf.includes('THUMBMARKER')); assert(c.buf.equals(pj)); assert(c.r.found.includes('an embedded preview picture'));
+
 // formats not handled, and damaged files
 assert.strictEqual(ImgClean.strip(new Uint8Array(fs.readFileSync(path.join(tmp, 'a.gif')))), null);
 assert.strictEqual(ImgClean.strip(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])), null);

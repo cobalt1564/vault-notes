@@ -100,7 +100,7 @@ const Arc = (() => {
     try { h = JSON.parse(td.decode(hdr)); } catch (e) { throw new Error('This is not a Vault Notes encrypted file.'); }
     if (h.v !== 1) throw new Error('This file was made by a newer version of the app.');
     const k = h.kdf || {};
-    if (!(h.cs > 0 && h.cs <= 1 << 24) || (k.m && !(k.m <= 1048576 && k.t <= 16 && k.p <= 4)) || (k.iter && !(k.iter <= 10000000))) throw new Error('This file asks for settings outside what the app accepts.');
+    if (!(h.cs > 0 && h.cs <= 1 << 24) || (k.m && !(k.m <= 262144 && k.t <= 10 && k.p <= 4)) || (k.iter && !(k.iter <= 10000000))) throw new Error('This file asks for settings outside what the app accepts.');
     const key = await keyFor(pass, { ...k, salt: VN.unb64(k.salt) }), np = VN.unb64(h.np), base = new Uint8Array(await subtle.digest('SHA-256', hdr));
     async function* plain() {
       for (let counter = 0; ; counter++) {

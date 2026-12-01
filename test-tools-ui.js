@@ -71,7 +71,7 @@ const sha = b => crypto.createHash('sha256').update(b).digest('hex');
   const SECRET = 'bank safe combination 31-07-22 \u2713';
   await page.fill('#ks-secret', SECRET); await page.selectOption('#ks-n', '3'); await page.selectOption('#ks-k', '2'); await page.click('#ks-split'); await page.waitForSelector('#ks-pieces');
   const pcs = [await page.inputValue('#ks-piece-0'), await page.inputValue('#ks-piece-1'), await page.inputValue('#ks-piece-2')];
-  assert(pcs.every(p => p.startsWith('VNS1.') && !p.includes('31-07-22'))); assert.strictEqual(new Set(pcs.map(p => p.split('.')[1])).size, 1);
+  assert(pcs.every(p => p.startsWith('VNS2.') && !p.includes('31-07-22'))); assert.strictEqual(new Set(pcs.map(p => p.split('.')[1])).size, 1);
   assert.strictEqual(await page.locator('#ks-secret').count(), 0, 'the secret is cleared from the screen once split');
   await page.fill('#ks-join', pcs[2]); await page.click('#ks-rejoin'); await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('needs 2 different pieces'));
   await page.fill('#ks-join', pcs[2] + '\n\n' + pcs[0]); await page.click('#ks-rejoin'); await page.waitForSelector('#ks-result'); assert.strictEqual(await page.inputValue('#ks-result'), SECRET);

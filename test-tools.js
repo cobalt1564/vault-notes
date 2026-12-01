@@ -9,7 +9,7 @@ const combos = (arr, k) => k === 0 ? [[]] : arr.flatMap((v, i) => combos(arr.sli
   const secret = 'Vault "Legacy" Secret Key: V1-ABCDE-FGHJK-MNPQR-STVWX-YZ012-3 ✓ café';
   for (const [n, k] of [[2, 2], [3, 2], [5, 3], [8, 5], [16, 16]]) {
     const pieces = await Tools.splitSecret(secret, n, k);
-    assert.strictEqual(pieces.length, n); assert(pieces.every(p => /^VNS1\.[0-9A-F]{6}\.\d+\.\d+\.\d+\.\d+\.[0-9A-Z-]+\.[0-9A-F]{4}$/.test(p)));
+    assert.strictEqual(pieces.length, n); assert(pieces.every(p => /^VNS2\.[0-9A-F]{6}\.\d+\.\d+\.\d+\.\d+\.[0-9A-Z-]+\.[0-9A-F]{4}$/.test(p)));
     assert(pieces.every(p => !p.includes('ABCDE') && !p.toLowerCase().includes('legacy')));
     const subsets = combos(pieces, k).slice(0, 60);
     for (const sub of subsets) assert.strictEqual(await Tools.joinShares(sub.reverse().join('\n\n')), secret);
@@ -34,6 +34,15 @@ const combos = (arr, k) => k === 0 ? [[]] : arr.flatMap((v, i) => combos(arr.sli
   // a single piece of a 2-piece secret is statistically unrelated to the secret: over many splits each byte position is uniform
   const one = 'A'; const seen = new Set(); for (let i = 0; i < 400; i++) seen.add((await Tools.splitSecret(one, 2, 2))[0].split('.')[6]); assert(seen.size > 150, 'piece contents vary: ' + seen.size);
   await fails(Tools.splitSecret('', 3, 2), /nothing to split/, 'empty'); await fails(Tools.splitSecret('x', 3, 1), /at least 2/, 'k=1'); await fails(Tools.splitSecret('x'.repeat(5000), 3, 2), /too long/, 'long');
+  // pieces do not give away how long the secret is, and pieces made by earlier versions still rejoin
+  {
+    const short = await Tools.splitSecret('abc', 3, 2), longer = await Tools.splitSecret('a'.repeat(31), 3, 2), next = await Tools.splitSecret('a'.repeat(32), 3, 2);
+    assert.strictEqual(short[0].length, longer[0].length); assert.strictEqual(short[0].split('.')[5], longer[0].split('.')[5]); assert(next[0].length > longer[0].length);
+    assert.strictEqual(await Tools.joinShares(short.slice(1).join(' ')), 'abc'); assert.strictEqual(await Tools.joinShares(next[0] + next[2]), 'a'.repeat(32));
+    for (const t of ['x\u0080y', 'ends with nul\u0000', '\u2713'.repeat(40)]) { const ps = await Tools.splitSecret(t, 4, 3); assert.strictEqual(await Tools.joinShares(ps.slice(1).join('\n')), t); }
+    assert.strictEqual(await Tools.joinShares(["VNS1.82A9FD.2.3.1.25.1C8E1-R0KDT-24AB7-7J320-EJ647-CBW5G-N64SM-ZDRGH.FF73","VNS1.82A9FD.2.3.2.25.MYA7F-EWCDP-2KVYT-9BC3A-2D85V-6SFZ8-Q8W9M-HDBDQ.8243"].join('\n')), 'old format secret \u2713');
+    let mixed = null; try { await Tools.joinShares(["VNS1.82A9FD.2.3.1.25.1C8E1-R0KDT-24AB7-7J320-EJ647-CBW5G-N64SM-ZDRGH.FF73","VNS1.82A9FD.2.3.2.25.MYA7F-EWCDP-2KVYT-9BC3A-2D85V-6SFZ8-Q8W9M-HDBDQ.8243"][0] + ' ' + short[0]); } catch (e) { mixed = e.message; } assert(/different secrets/.test(mixed), mixed);
+  }
   // ---- two-factor codes: the published RFC 6238 test values ----
   {
     const b32 = buf => { let bits = '', out = ''; for (const b of buf) bits += b.toString(2).padStart(8, '0'); for (let i = 0; i < bits.length; i += 5) out += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'[parseInt(bits.slice(i, i + 5).padEnd(5, '0'), 2)]; return out; };

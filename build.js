@@ -14,5 +14,11 @@ const qr = fs.readFileSync(path.join(dir, 'vendor', 'qrcode-generator-1.4.4.min.
   + '\nconst WORDS = ' + JSON.stringify(JSON.parse(fs.readFileSync(path.join(dir, 'vendor', 'eff-large-wordlist.json'), 'utf8'))) + ';';
 if (/<\/script/i.test(qr) || !src.includes('/*__QR__*/')) throw new Error('qr bundle problem');
 if (!src.includes('/*__MODULES__*/')) throw new Error('modules placeholder missing');
-fs.writeFileSync(path.join(dir, 'index.html'), src.replace('/*__CORE__*/', () => core).replace('/*__ARGON__*/', () => argon).replace('/*__MODULES__*/', () => more).replace('/*__QR__*/', () => qr));
+let html = src.replace('/*__CORE__*/', () => core).replace('/*__ARGON__*/', () => argon).replace('/*__MODULES__*/', () => more).replace('/*__QR__*/', () => qr);
+// Only the scripts that ship inside this file may run, and the page may only talk to Dropbox's API.
+const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + require('crypto').createHash('sha256').update(m[1]).digest('base64') + "'");
+const csp = "default-src 'none'; script-src " + hashes.join(' ') + " 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'";
+if (!html.includes('__CSP__')) throw new Error('CSP placeholder missing');
+html = html.replace('__CSP__', csp);
+fs.writeFileSync(path.join(dir, 'index.html'), html);
 console.log('built index.html', fs.statSync(path.join(dir, 'index.html')).size, 'bytes');

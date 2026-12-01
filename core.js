@@ -79,6 +79,8 @@ const VN = (() => {
   }
   async function deriveKEK(pass, skBytes, header, vaultId) {
     if (header.v !== 1) throw new Error('This vault uses a newer format than this app understands.');
+    const k = header.kdf || {};
+    if ((k.m && !(k.m <= 262144 && k.t <= 10 && k.p <= 4)) || (k.iter && !(k.iter <= 10000000))) throw new Error('This vault asks for settings outside what the app accepts.');
     const stretched = await stretch(pass, header.kdf);
     const ikm = concat(stretched, skBytes);
     const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);

@@ -36,7 +36,8 @@ const ImgClean = (() => {
       if (m === 0xda) break;                                    // start of the picture data
       const len = (b[o + 2] << 8) | b[o + 3], seg = b.subarray(o, o + 2 + len), id = str(b, o + 4, Math.min(12, len));
       let keep = true;
-      if (m === 0xe1) { keep = false; if (id.startsWith('Exif')) { exif = readExif(b.subarray(o + 10, o + 2 + len)); found.add('camera and capture details'); } else found.add('editing history'); }
+      if (m === 0xe0 && !id.startsWith('JFIF')) { keep = false; found.add('an embedded preview picture'); }
+      else if (m === 0xe1) { keep = false; if (id.startsWith('Exif')) { exif = readExif(b.subarray(o + 10, o + 2 + len)); found.add('camera and capture details'); } else found.add('editing history'); }
       else if (m === 0xed) { keep = false; found.add('caption and keyword data'); }
       else if (m === 0xfe) { keep = false; found.add('a text comment'); }
       else if (m === 0xe2) { keep = id.startsWith('ICC_PROFILE'); if (!keep) found.add('extra embedded images'); }
@@ -61,6 +62,9 @@ const ImgClean = (() => {
     out.push(...hold, b.subarray(o, p));
     return { out: cat(out), found: [...found], removed, keptRotation: !!(exif && exif.orientation >= 2 && exif.orientation <= 8) };
   }
+  // the picture itself, its colours and transparency, and animation frames; nothing descriptive
+  const PNG_KEEP = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', 'gAMA', 'cHRM', 'sRGB', 'iCCP', 'cICP', 'sBIT', 'bKGD', 'pHYs', 'acTL', 'fcTL', 'fdAT']);
+  const WEBP_KEEP = new Set(['VP8 ', 'VP8L', 'VP8X', 'ALPH', 'ANIM', 'ANMF', 'ICCP']);
   function png(b) {
     const out = [b.subarray(0, 8)], found = new Set(); let o = 8, removed = 0, ended = false;
     const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -70,7 +74,8 @@ const ImgClean = (() => {
       if (['tEXt', 'zTXt', 'iTXt'].includes(type)) { found.add('text notes (such as software, author or description)'); removed += end - o; }
       else if (type === 'eXIf') { found.add('camera and capture details'); const e = readExif(b.subarray(o + 8, o + 8 + len)); if (e.gps) found.add('location'); removed += end - o; }
       else if (type === 'tIME') { found.add('date last changed'); removed += end - o; }
-      else out.push(b.subarray(o, end));
+      else if (PNG_KEEP.has(type)) out.push(b.subarray(o, end));
+      else { found.add(type === 'caBX' ? 'content credentials (who made or edited it)' : 'other embedded data'); removed += end - o; }
       o = end;
       if (type === 'IEND') { ended = true; break; }
     }
@@ -86,6 +91,7 @@ const ImgClean = (() => {
       if (o + 8 + len > b.length) throw new Error('not a readable WebP');
       if (id === 'EXIF') { found.add('camera and capture details'); const off = str(b, o + 8, 4) === 'Exif' ? 6 : 0; if (readExif(b.subarray(o + 8 + off, o + 8 + len)).gps) found.add('location'); removed += next - o; }
       else if (id === 'XMP ') { found.add('editing history'); removed += next - o; }
+      else if (!WEBP_KEEP.has(id)) { found.add(id === 'C2PA' ? 'content credentials (who made or edited it)' : 'other embedded data'); removed += next - o; }
       else {
         let c = b.subarray(o, Math.min(next, b.length));
         if (id === 'VP8X') { c = c.slice(); c[8] &= ~0x0c; }    // clear the "has EXIF" and "has XMP" flags

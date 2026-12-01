@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="__CSP__">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -176,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.15.1';
+const APP_VERSION = '0.16.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -224,7 +225,9 @@ async function copyText(text, label) {
   try {
     await navigator.clipboard.writeText(text);
     toast((label || 'Copied') + '. The clipboard clears in 30 seconds.');
-    setTimeout(() => { navigator.clipboard.writeText('').catch(() => {}); }, 30000);
+    clearTimeout(copyText.timer);
+    // browsers only allow the clipboard to be changed while this page is in front; if it is not, clear it the moment it is again
+    copyText.timer = setTimeout(() => { navigator.clipboard.writeText('').catch(() => { addEventListener('focus', () => { navigator.clipboard.writeText('').catch(() => {}); }, { once: true }); }); }, 30000);
   } catch (e) { toast('Copying is blocked here. Select the text and copy it by hand.'); }
 }
 async function saveFile(filename, blob) {
@@ -362,15 +365,27 @@ const sput = rec => { changed(); return Sync.put(ctx(), rec); };
 const stomb = ids => { changed(); return Sync.tomb(ctx(), ids); };
 const touchMeta = async () => { changed(); await Sync.touchMeta(ctx()); queueSync(1500); };
 
+// A deliberately cautious estimate: words, years, runs and repeats are scored as the guessable things they are,
+// so "Summer2026!!" does not pass for strong just because it mixes character types.
+const WORDSET = new Set(WORDS);
 function strength(p) {
   const low = p.toLowerCase();
   if (p.length < 10) return { bits: 0, label: 'Too short. Use at least 10 characters; four or more random words is better.', ok: false };
   if (COMMON.some(c => low.includes(c))) return { bits: 10, label: 'Contains a very common password.', ok: false };
-  let pool = 0; if (/[a-z]/.test(p)) pool += 26; if (/[A-Z]/.test(p)) pool += 26; if (/\d/.test(p)) pool += 10; if (/[^A-Za-z0-9]/.test(p)) pool += 32;
-  let bits = Math.min(p.length, new Set(p).size * 2) * Math.log2(pool || 2);
-  const words = p.trim().split(/[\s\-_.]+/).filter(w => w.length >= 3);
-  if (words.length >= 2 && /^[A-Za-z\s\-_.]+$/.test(p)) bits = Math.min(bits, words.length * 12.9);
-  if (bits < 40) return { bits, label: 'Too easy to guess. Add more words or characters.', ok: false };
+  const run = s => { let up = true, down = true, same = true; for (let i = 1; i < s.length; i++) { const d = s.charCodeAt(i) - s.charCodeAt(i - 1); if (d !== 1) up = false; if (d !== -1) down = false; if (d !== 0) same = false; } return s.length > 1 && (up || down || same); };
+  const seen = new Set(); let bits = 0;
+  for (const r of p.match(/[A-Za-z]+|\d+|[^A-Za-z\d]+/g) || []) {
+    const key = r.toLowerCase();
+    if (seen.has(key)) { bits += 1; continue; } seen.add(key);
+    if (/^[A-Za-z]/.test(r)) {
+      const caseBits = r === key ? 0 : (/^[A-Z][a-z]*$/.test(r) || r === r.toUpperCase()) ? 1 : r.length;
+      const wordy = r.length >= 3 && /[aeiouy]/i.test(r) && !/[^aeiouy]{5}/i.test(r);
+      bits += caseBits + (run(key) ? 3 : WORDSET.has(key) ? 12.9 : !wordy ? r.length * 4.7 : r.length <= 8 ? Math.min(15, r.length * 4.7) : r.length * 2.2);
+    } else if (/^\d/.test(r)) bits += run(r) ? 3 : /^(19|20)\d\d$/.test(r) ? 7 : r.length * 3.32;
+    else { const t = r.replace(/\s/g, ''); if (t.length) bits += (run(t) || new Set(t).size === 1) ? 5 + (t.length - 1) : t.length * 5; }
+  }
+  bits = Math.min(bits, new Set(p).size * 6);
+  if (bits < 40) return { bits, label: 'Too easy to guess. Add more random words or characters; a word with a year and a symbol is not enough.', ok: false };
   if (bits < 65) return { bits, label: 'Fair. Six random words would make it strong.', ok: true };
   if (bits < 90) return { bits, label: 'Good.', ok: true };
   return { bits, label: 'Strong.', ok: true };
@@ -461,6 +476,7 @@ async function enterVault(vault, session, sk) {
   S.vault = vault; S.session = session; S.sk = sk || vault.sk; S.filter = { kind: 'all' }; S.q = ''; S.pane = 'list'; S.lastActive = Date.now();
   E.note = null; E.savedKey = null; E.isNew = false; S.unsynced = true; S.dbx = null;
   await Sync.migrate(ctx());
+  if (vault.pendingImport) { try { await applyImport(); } catch (e) { toast('The held package could not be merged: ' + ((e && e.message) || 'unknown problem') + '.'); } }
   if (S.pendingDbx && S.pendingDbx.vaultId === vault.id) {       // this vault was just added from Dropbox: keep the connection, encrypted
     const p = S.pendingDbx; S.pendingDbx = null;
     vault.sync = { ...(vault.sync || {}), dropbox: { appKey: p.appKey, tok: await VN.sealLocal(session, 'dropbox', p.refresh), last: 0, err: '' } };
@@ -477,6 +493,10 @@ async function lock(opts = {}) {
   if (S.session && S.backupDirty && S.vault.autoBackup) await Promise.race([runBackup(false), new Promise(r => setTimeout(r, 4000))]);    // leave the backup file current
   $('#modal-root').replaceChildren();
   clearTimeout(S.syncTimer); S.dbx = null;
+  if (S.session) {      // nothing taken out of the vault stays on screen in the Tools tab
+    Object.assign(T.ks, { secret: '', pieces: null, set: '', join: '', result: null });
+    Object.assign(T.pk, { name: '', addCard: '', addName: '', text: '', to: '', sig: '', file: null, out: null, card: '', cardFor: null });
+  }
   VN.closeSession(S.session); S.session = null; S.sk = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.keys = null; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
   const pinOK = S.pin && S.vault && S.pin.vaultId === S.vault.id && S.pin.until > Date.now() && !opts.full;
   try { S.vaults = await Store.vaults(); } catch (e) {}
@@ -494,22 +514,42 @@ async function exportVaults(vaults) {
   if (ok) { for (const v of vaults) { v.settings = { ...v.settings, lastExport: Date.now() }; await Store.putVault(v); } toast('Package saved. It holds encrypted data only; the Secret Key is not inside.'); }
   return ok;
 }
+// A package merged into a vault that is already here is held aside, untouched, until that vault is next unlocked.
+// Only then can each entry be checked against the vault's own key, so a doctored file cannot overwrite or delete notes.
+const PEND = 'pending:';
+const stashImport = (vaultId, items) => Store.putMany(items.map(r => ({ ...r, id: PEND + vaultId + ':' + r.id, vaultId: PEND + vaultId, orig: r.id, origRef: r.ref || '', ref: '' })));
+async function applyImport() {
+  const v = S.vault, held = await Store.allItems(PEND + v.id); let took = 0, bad = 0, legacy = false;
+  const stamped = [];
+  for (const { orig, origRef, ...r } of held) {
+    const rec = { ...r, id: orig, ref: origRef, vaultId: v.id };
+    if (rec.mt !== undefined) { stamped.push(rec); continue; }
+    // from a package made before change stamps existed: take it only if it is missing here and really opens with this vault's key
+    if (await Store.get(rec.id)) continue;
+    try { await VN.openItem(S.session, rec); await Store.put(rec); took++; legacy = true; } catch (e) { bad++; }
+  }
+  const st = await Sync.mergeRemote(ctx(), null, stamped, 'import', async () => null);
+  took += st.pulled; bad += st.rejected;
+  if (legacy) { v.fmt = 1; await Sync.migrate(ctx()); }
+  await Store.delMany(held.map(r => r.id)); delete v.pendingImport; if (v.sync && v.sync.base) delete v.sync.base.import; await Store.putVault(v);
+  toast('Imported package: ' + took + ' item' + (took === 1 ? '' : 's') + ' brought in' + (st.conflicts ? ', ' + st.conflicts + ' kept in History' : '') + (bad ? '. ' + bad + ' failed the vault\'s integrity check and were ignored' : '') + '.');
+}
 async function importPackage(file) {
   let list;
   try { list = VN.readPackage(await file.text()); } catch (e) { toast(e.message); return; }
-  let added = 0;
+  let added = 0, held = 0;
   for (const { vault, items } of list) {
     const existing = S.vaults.find(v => v.id === vault.id);
     if (!existing) { await Store.putVault({ ...vault, sk: null, settings: { autoLock: 5 }, fmt: 1 }); await Store.putMany(items); added++; continue; }
     const choice = await modal('"' + existing.name + '" is already on this device', close => h('div', { class: 'stack' },
-      h('p', { text: 'Merge brings in anything newer from the package, including deletions, and keeps whatever is newer on this device. Replace discards what is on this device for this vault.' }),
+      h('p', { text: 'Merge brings in anything newer from the package, including deletions, and keeps whatever is newer on this device; it happens the next time you unlock the vault, when each entry can be checked. Replace discards what is on this device for this vault and cannot be checked first, so only use it with a package you made yourself.' }),
       h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close('skip') }, 'Skip'),
         h('button', { class: 'btn danger', onclick: () => close('replace') }, 'Replace'), h('button', { class: 'btn primary', onclick: () => close('merge') }, 'Merge'))));
-    if (choice === 'merge') { await Sync.importItems(Store, vault.id, items); existing.fmt = 1; if (vault.dropboxKey && !existing.dropboxKey) existing.dropboxKey = vault.dropboxKey; await Store.putVault(existing); added++; }
-    else if (choice === 'replace') { await Store.delVault(vault.id); await Store.putVault({ ...vault, sk: existing.sk, settings: existing.settings, fmt: 1, ...(existing.bio ? { bio: existing.bio } : {}) }); await Store.putMany(items); added++; }
+    if (choice === 'merge') { await stashImport(vault.id, items); existing.pendingImport = true; held++; if (vault.dropboxKey && !existing.dropboxKey) existing.dropboxKey = vault.dropboxKey; await Store.putVault(existing); added++; }
+    else if (choice === 'replace') { await Store.delVault(vault.id); await Store.delVault(PEND + vault.id); await Store.putVault({ ...vault, sk: existing.sk, settings: existing.settings, fmt: 1, ...(existing.bio ? { bio: existing.bio } : {}) }); await Store.putMany(items); added++; }
   }
   S.vaults = await Store.vaults(); render();
-  toast(added ? added + ' vault(s) imported. Open one with its Secret Key and passphrase.' : 'Nothing was imported.');
+  toast(held ? 'The package is held ready. Unlock the vault and its contents are checked and merged in.' : added ? added + ' vault(s) imported. Open one with its Secret Key and passphrase.' : 'Nothing was imported.');
 }
 
 // ---------- screens ----------
@@ -1136,7 +1176,7 @@ async function openSettings() {
   }
   if (act === 'delete') {
     if (!await confirmDeleteVault(v)) return;
-    await Store.delVault(v.id); S.pin = null; await lock({ full: true, reason: 'Vault deleted from this device.' });
+    await Store.delVault(v.id); await Store.delVault(PEND + v.id); S.pin = null; await lock({ full: true, reason: 'Vault deleted from this device.' });
   }
 }
 // Asks for the vault's name before deleting. Works from the first screen too, without unlocking.
@@ -1160,7 +1200,7 @@ async function confirmDeleteVault(v) {
 }
 async function removeFromPicker(v) {
   if (!await confirmDeleteVault(v)) return;
-  await Store.delVault(v.id); if (S.pin && S.pin.vaultId === v.id) S.pin = null;
+  await Store.delVault(v.id); await Store.delVault(PEND + v.id); if (S.pin && S.pin.vaultId === v.id) S.pin = null;
   S.vaults = await Store.vaults(); render(); toast('"' + v.name + '" was deleted from this device.');
 }
 
