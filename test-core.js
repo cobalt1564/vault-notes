@@ -1,0 +1,79 @@
+const VN = require('./core.js');
+const assert = require('assert');
+const enc = new TextEncoder();
+const fails = async (p, label) => { let ok = false; try { await p; } catch (e) { ok = true; } assert(ok, label + ' should fail'); };
+
+(async () => {
+  // Secret Key encoding
+  for (let i = 0; i < 200; i++) {
+    const b = VN.rand(16), s = VN.skEncode(b);
+    assert(/^V1-[0-9A-Z]{5}(-[0-9A-Z]{5}){4}-[0-9A-Z]$/.test(s), s);
+    assert.deepStrictEqual([...VN.skDecode(s)], [...b]);
+    assert.deepStrictEqual([...VN.skDecode(s.toLowerCase().replace(/-/g, ' '))], [...b]);
+  }
+  assert.throws(() => VN.skDecode('V1-123'));
+
+  const t0 = Date.now();
+  const { vault, session } = await VN.createVault('Personal', 'correct horse battery staple');
+  console.log('create (1M iterations):', Date.now() - t0, 'ms');
+  assert.strictEqual(vault.header.kdf.iter, 1000000);
+
+  // item round trip
+  const note = { title: 'Héllo ✓', body: 'secret body', tags: ['a'] };
+  const rec = { id: VN.uuid(), vaultId: vault.id, type: 'note', ref: '', ...(await VN.sealJSON(session, 'x', 'note', note)) };
+  rec.id = 'x';
+  assert.deepStrictEqual(await VN.openJSON(session, rec), note);
+  const raw = Buffer.from(rec.ct).toString('latin1');
+  assert(!raw.includes('secret body'), 'plaintext must not appear in ciphertext');
+
+  // reopen with passphrase + Secret Key
+  const s2 = await VN.openVault(vault, 'correct horse battery staple', vault.sk);
+  assert.deepStrictEqual(await VN.openJSON(s2, rec), note);
+  await fails(VN.openVault(vault, 'wrong passphrase', vault.sk), 'wrong passphrase');
+  await fails(VN.openVault(vault, 'correct horse battery staple', VN.skEncode(VN.rand(16))), 'wrong Secret Key');
+  // NFKC normalisation: composed vs decomposed
+  const v3 = await VN.createVault('n', 'café pass', { iter: 1000 });
+  await VN.openVault(v3.vault, 'café pass', v3.vault.sk);
+
+  // tampering and mislabelling are detected
+  const bad = { ...rec, ct: rec.ct.slice() }; bad.ct[5] ^= 1;
+  await fails(VN.openJSON(session, bad), 'tampered ciphertext');
+  await fails(VN.openJSON(session, { ...rec, id: 'y' }), 'moved to another id');
+  await fails(VN.openJSON(session, { ...rec, type: 'ver' }), 'changed type');
+  const other = await VN.createVault('Other', 'another passphrase', { iter: 1000 });
+  await fails(VN.openJSON(other.session, rec), 'other vault key');
+
+  // binary attachment round trip (3 MB)
+  const big = new Uint8Array(3 * 1024 * 1024); for (let i = 0; i < big.length; i++) big[i] = (i * 31) & 255;
+  const brec = { id: 'b1', type: 'blob', ...(await VN.sealItem(session, 'b1', 'blob', big)) };
+  assert(Buffer.from(await VN.openItem(session, brec)).equals(Buffer.from(big)));
+
+  // change passphrase keeps data readable, old passphrase stops working
+  const newHeader = await VN.changePassphrase(vault, session, 'a brand new passphrase');
+  const vault2 = { ...vault, header: newHeader };
+  const s3 = await VN.openVault(vault2, 'a brand new passphrase', vault.sk);
+  assert.deepStrictEqual(await VN.openJSON(s3, rec), note);
+  await fails(VN.openVault(vault2, 'correct horse battery staple', vault.sk), 'old passphrase');
+
+  // PIN quick re-lock
+  const w = await VN.pinWrap(session, '482913');
+  const s4 = await VN.pinUnwrap(w, '482913');
+  assert.deepStrictEqual(await VN.openJSON(s4, rec), note);
+  await fails(VN.pinUnwrap(w, '000000'), 'wrong PIN');
+
+  // package round trip; package has no Secret Key and no plaintext
+  const pkg = VN.makePackage([VN.packVault(vault, [rec, brec])]);
+  assert(!pkg.includes(vault.sk) && !pkg.includes(vault.sk.replace(/-/g, '')), 'package must not contain Secret Key');
+  assert(!pkg.includes('secret body') && !pkg.includes('"sk"') && !pkg.includes('settings'));
+  const [imp] = VN.readPackage(pkg);
+  assert.strictEqual(imp.vault.sk, undefined);
+  const s5 = await VN.openVault(imp.vault, 'correct horse battery staple', vault.sk);
+  assert.deepStrictEqual(await VN.openJSON(s5, imp.items[0]), note);
+  assert(Buffer.from(await VN.openItem(s5, imp.items[1])).equals(Buffer.from(big)));
+  assert.throws(() => VN.readPackage('{"format":"x"}'));
+  assert.throws(() => VN.readPackage('not json'));
+
+  VN.closeSession(session);
+  assert(session.mk.every(b => b === 0), 'master key wiped on lock');
+  console.log('ALL CORE TESTS PASSED');
+})().catch(e => { console.error('FAIL', e); process.exit(1); });
