@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.15.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.15.1** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 

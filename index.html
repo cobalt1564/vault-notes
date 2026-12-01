@@ -1535,7 +1535,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.15.0';
+const APP_VERSION = '0.15.1';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -2649,14 +2649,24 @@ function dropboxSignIn(suggestedKey) {
     key.addEventListener('input', prep); prep();
     link.addEventListener('click', e => { if (!pending) { e.preventDefault(); toast('Enter the app key first.'); } });
     const f = h('form', { class: 'stack' },
-      h('label', {}, '1. Dropbox app key', key),
-      h('details', {}, h('summary', { text: 'How to get an app key (one time)' }), h('div', { class: 'stack small', style: 'gap:.3rem' },
-        h('p', { text: 'At dropbox.com/developers/apps choose Create app, then Scoped access, then App folder, and name it.' }),
-        h('p', { text: 'On its Permissions tab tick files.metadata.read, files.content.read and files.content.write, and press Submit.' }),
-        h('p', { text: 'The App key is on the Settings tab. Leave the App secret alone; it is never used here.' }))),
-      h('div', {}, h('div', { class: 'small muted', text: '2. Approve access on Dropbox, then copy the code it shows' }), link),
-      h('label', {}, '3. Paste the code from Dropbox', code),
-      h('p', { class: 'small muted', text: 'The app can only reach its own folder in your Dropbox, and only encrypted data is stored there.' }),
+      h('p', { class: 'muted', text: savedKey ? 'This device already knows your Dropbox app key, so there are just two things to do.' : 'There are two parts. Part A is done once ever, on any one device. Part B is done once on each device.' }),
+      h('details', { id: 'dbx-how', open: !savedKey }, h('summary', { text: 'Part A: make your own private Dropbox folder for this app (once ever, about 3 minutes)' }), h('div', { class: 'stack small', style: 'gap:.45rem;margin-top:.5rem' },
+        h('p', { class: 'muted', text: 'Dropbox calls this "creating an app". Nothing is published; it only sets up a folder that this app is allowed to use, and gives you a short code (the app key) that identifies it.' }),
+        h('div', {}, h('a', { class: 'btn small', id: 'dbx-console', target: '_blank', rel: 'noopener', href: 'https://www.dropbox.com/developers/apps' }, 'Open the Dropbox App Console')),
+        h('ol', { style: 'margin:0 0 0 1.2rem;padding:0;display:grid;gap:.35rem' },
+          h('li', { text: 'Sign in to Dropbox if asked, then press "Create app".' }),
+          h('li', { text: 'Under "Choose an API" pick "Scoped access".' }),
+          h('li', { text: 'Under "Choose the type of access" pick "App folder" (not "Full Dropbox").' }),
+          h('li', { text: 'Give it any name, for example "my-vault-notes-" followed by a few random letters. The name has to be one nobody else has used and cannot contain the word "dropbox". Press "Create app".' }),
+          h('li', { text: 'Open the "Permissions" tab. Tick these three boxes: files.metadata.read, files.content.read, files.content.write. Scroll to the bottom and press "Submit". Do this before going any further, or sync will fail later.' }),
+          h('li', { text: 'Open the "Settings" tab. Copy the "App key" (about 15 letters and digits) and paste it into the box below.' })),
+        h('p', { class: 'warn', text: 'Ignore the "App secret" and the "Generate access token" button. They are not used here, and the App secret should never be shared with anyone.' }))),
+      h('h3', { text: 'Part B: connect this device' }),
+      h('label', {}, '1. Your Dropbox app key', key),
+      h('div', { class: 'stack', style: 'gap:.3rem' }, h('div', { text: '2. Approve access' }),
+        h('div', { class: 'small muted', text: 'Dropbox opens in a new tab. It may first warn that the app is in development: press "Continue", then "Allow". It then shows a long code. Copy it and come back to this tab.' }), h('div', {}, link)),
+      h('label', {}, '3. Paste the code Dropbox showed you', code),
+      h('p', { class: 'small muted', text: 'The app can only reach its own folder in your Dropbox (Apps, then the name you chose), and only encrypted data is stored there. On your other devices you only do Part B with the same app key; it is also printed on the recovery sheet and shown in this vault\'s Settings.' }),
       h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
     f.addEventListener('submit', busy(go, 'Connecting…', async () => {
       if (!pending) throw new Error('Enter the app key first.');

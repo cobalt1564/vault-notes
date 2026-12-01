@@ -4,7 +4,10 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.15.0.
+**Release status:** the live web app is at 0.15.1.
+
+## 0.15.1 (1 Dec 2026)
+- The "Connect Dropbox" screen is rewritten as two parts with numbered steps: making the Dropbox folder (once ever) and connecting a device (once per device). It links straight to the Dropbox App Console, says which buttons to press and which to ignore, and explains the approval screen.
 
 ## 0.15.0 (1 Dec 2026) Two-factor codes in notes
 - A note's sensitive fields can now include a two-factor code: paste the setup key or the otpauth:// link a site gives you, or use a picture of its QR code, and the note shows the current sign-in code with a countdown.
