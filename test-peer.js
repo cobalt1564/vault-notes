@@ -35,7 +35,8 @@ const PASS = 'lamp river cactus violin orbit mango';
     return { code, reply };
   };
   const fromSettings = d => async () => { await d.page.click('#settings'); await d.page.click('#set-peer'); };
-  const done = async d => { await d.page.waitForSelector('#peer-result', { timeout: 60000 }); const t = await d.page.textContent('#peer-result'); await d.page.click('#peer-done'); return t; };
+  const words = [];
+  const done = async d => { await d.page.waitForSelector('#peer-result', { timeout: 60000 }); const t = await d.page.textContent('#peer-result'); const w = await d.page.textContent('#peer-check-words'); assert.strictEqual(w.split(' ').length, 4); words.push(w); await d.page.click('#peer-done'); return t; };
   const step = s => console.log('ok  ', s);
   const A = await device('A'), B = await device('B'), C = await device('C');
 
@@ -116,6 +117,8 @@ const PASS = 'lamp river cactus violin orbit mango';
   step('a locked vault can be updated from the first screen with just its passphrase');
 
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
+  // every finished sync showed four safety words, the same on both ends of a connection and different for each connection
+  assert(words.length >= 4); const tally = {}; for (const w of words) tally[w] = (tally[w] || 0) + 1; assert(Object.values(tally).every(n => n === 2), 'each set of words appears on exactly the two paired devices: ' + JSON.stringify(tally));
   console.log('ALL DEVICE-TO-DEVICE CHECKS PASSED');
   await browser.close(); server.close();
 })().catch(e => { console.error('PEER TEST FAIL:', (e.message || e).toString().split('\n').slice(0, 14).join('\n')); process.exit(1); });

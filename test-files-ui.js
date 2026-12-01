@@ -125,6 +125,7 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
     await to.page.click('#f-connect'); await to.page.click('#pair-read'); await to.page.fill('#pair-in', code); await to.page.click('#pair-use'); await to.page.waitForSelector('#pair-wait');
     const reply = await to.page.inputValue('#pair-code'); await from.page.fill('#pair-in', reply); await from.page.click('#pair-use');
     await from.page.waitForSelector('#f-linked'); await to.page.waitForSelector('#f-linked');
+    const w1 = await from.page.textContent('#f-check-words'), w2 = await to.page.textContent('#f-check-words'); assert.strictEqual(w1, w2, 'both devices show the same safety words'); assert.strictEqual(w1.split(' ').length, 4); (pair.seen = pair.seen || new Set()).add(w1);
   };
   await A.wipe('dest'); await pair(A, B);
   await A.page.setInputFiles('#f-adddir', path.join(tmp, 'Tax 2026')); await A.page.setInputFiles('#f-add', [F2]);

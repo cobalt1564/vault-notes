@@ -87,6 +87,13 @@ const Peer = (() => {
     ch.addEventListener('open', () => res(wrap(pc, ch)));
     setTimeout(() => rej(new Error('The two devices could not reach each other. Check they are on the same WiFi and that it is not a guest network.')), 45000);
   });
+  // Each side's connection is tied to a one-off certificate, and each side is told the other's fingerprint in the pairing code.
+  // Hashing the two fingerprints gives a value that is the same on both devices only if nobody swapped a code on the way.
+  async function checkValue(pc) {
+    const fp = d => (((d && d.sdp) || '').match(/a=fingerprint:\S+\s+([0-9A-Fa-f:]+)/) || [])[1];
+    const a = fp(pc.localDescription), b = fp(pc.remoteDescription); if (!a || !b) return null;
+    return new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode('vaultnotes pairing|' + [a.toUpperCase(), b.toUpperCase()].sort().join('|'))));
+  }
   const supported = () => typeof RTCPeerConnection !== 'undefined';
 
   // first device: makes the invitation
@@ -99,7 +106,7 @@ const Peer = (() => {
       async accept(reply) {
         const d = await unpack(reply);
         if (d.type !== 'answer') throw new Error('That is the first code again. Scan the reply code shown on the other device.');
-        await pc.setRemoteDescription(d); link = await opened(pc, ch); return link;
+        await pc.setRemoteDescription(d); link = await opened(pc, ch); link.check = await checkValue(pc); return link;
       } };
   }
   // second device: reads the invitation, produces the reply
@@ -110,7 +117,7 @@ const Peer = (() => {
     const chan = new Promise(res => pc.addEventListener('datachannel', e => res(e.channel)));
     await pc.setRemoteDescription(d); await pc.setLocalDescription(await pc.createAnswer()); await gathered(pc);
     return { code: await pack(pc.localDescription), cancel: () => { try { pc.close(); } catch (e) {} },
-      link: Promise.race([chan.then(ch => opened(pc, ch)), sleep(300000).then(() => { throw new Error('The other device never connected.'); })]) };
+      link: Promise.race([chan.then(ch => opened(pc, ch)).then(async l => { l.check = await checkValue(pc); return l; }), sleep(300000).then(() => { throw new Error('The other device never connected.'); })]) };
   }
 
   // ---- the exchange itself: both sides run this at the same time ----

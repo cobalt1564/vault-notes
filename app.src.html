@@ -177,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.16.0';
+const APP_VERSION = '0.17.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -575,7 +575,7 @@ function viewPicker() {
     return h('div', { class: 'card vault' },
       h('div', { class: 'stack', style: 'gap:.25rem' },
         h('div', { class: 'name', text: v.name }),
-        h('div', { class: 'small muted' }, v.bio && v.bio.mode === 'bio+pass' ? 'Secret Key locked behind biometrics' : v.sk ? 'Secret Key saved on this device' : 'Needs its Secret Key on first open',
+        h('div', { class: 'small muted' }, v.bio && v.bio.mode === 'bio+pass' ? 'Secret Key locked behind biometrics' : v.sk ? 'Secret Key saved on this device' : v.forgetSK ? 'Asks for its Secret Key every time' : 'Needs its Secret Key on first open',
           v.bio ? ' · ' + BIO_LABEL[v.bio.mode] : ''),
         h('div', { class: 'small ' + (days === null || days > 14 ? 'warn' : 'muted') }, days === null ? 'No backup package saved yet' : days === 0 ? 'Backed up today' : 'Last backup ' + days + ' day' + (days === 1 ? '' : 's') + ' ago')),
       h('div', { class: 'row' },
@@ -693,9 +693,9 @@ function viewUnlock() {
     if (!sk && strict) skStr = await VN.bioUnwrapSK(v.id, v.bio.skBox, await Bio.prf(v.bio));
     const session = await VN.openVault(v, pass.value, skStr);
     skStr = VN.skEncode(VN.skDecode(skStr));
-    if (sk && !strict) v.sk = skStr;
+    if (sk && !strict && !v.forgetSK) v.sk = skStr;
     if (v.bio) v.bio.lastPass = Date.now();
-    if ((sk && !strict) || v.bio) await Store.putVault(v);
+    if ((sk && !strict && !v.forgetSK) || v.bio) await Store.putVault(v);
     await enterVault(v, session, skStr);
   }));
   setTimeout(() => (sk || pass).focus(), 0);
@@ -992,7 +992,7 @@ async function openSettings() {
         h('p', { class: 'small muted', text: 'Or bring two devices on the same WiFi into step directly, with nothing stored anywhere else.' }),
         h('div', { class: 'row' }, b('peer', 'Sync with another device'))),
       h('h3', { text: 'Recovery and backup' }),
-      h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('split', 'Split the Secret Key into pieces'), b('export', 'Export backup package')),
+      h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('forgetsk', v.forgetSK ? 'Keep the Secret Key on this device again' : 'Do not keep the Secret Key on this device'), b('split', 'Split the Secret Key into pieces'), b('export', 'Export backup package')),
       !Backup.supported() ? h('p', { class: 'small muted', id: 'set-abstate', text: 'Keeping a backup file up to date automatically needs Chrome or Edge on a computer. On this device, use Export.' })
         : v.autoBackup ? h('div', { class: 'stack', style: 'gap:.4rem' },
             h('p', { class: 'small ' + (v.autoBackup.err || v.autoBackup.need ? 'bad' : 'muted'), id: 'set-abstate', text: 'Automatic backup file "' + v.autoBackup.file + '" in the folder "' + v.autoBackup.dir.name + '". ' +
@@ -1078,7 +1078,15 @@ async function openSettings() {
     v.header = await VN.upgradeKdf({ ...v, sk: S.sk }, S.session, cur); await Store.putVault(v); await touchMeta();
     return toast('Upgraded to Argon2id. Export a fresh backup package now.');
   }
+  if (act === 'forgetsk') {
+    if (v.forgetSK) { v.forgetSK = false; if (!(v.bio && v.bio.mode === 'bio+pass')) v.sk = S.sk; await Store.putVault(v); toast('The Secret Key is kept on this device again.'); return openSettings(); }
+    if (v.bio) return toast(v.bio.mode === 'bio+pass' ? 'The Secret Key is already locked behind biometrics on this device, which does the same job.' : 'Turn off biometric unlock first, or switch it to "Biometrics + passphrase", which keeps the Secret Key locked away.');
+    if (!await confirmBox('Stop keeping the Secret Key here?', 'This device will ask for the 26-character Secret Key as well as the passphrase every time you unlock. Someone who copies this device\'s storage then gets nothing they can even start guessing at. Make sure you have the key written down or on your recovery sheet first: it cannot be shown again on this device once the vault is locked.', 'Stop keeping it', true)) return;
+    if (!await verifyPassphrase('Confirm it is you', 'Enter the passphrase to stop keeping the Secret Key on this device.')) return;
+    v.forgetSK = true; v.sk = null; await Store.putVault(v); S.pin = null; toast('Done. This device will ask for the Secret Key at every unlock.'); return openSettings();
+  }
   if (act === 'bio') {
+    if (v.forgetSK) return toast('Biometric unlock needs the Secret Key kept on this device. Turn that back on first.');
     if (!await Bio.available()) return modal('Biometric unlock is not available here', close => h('div', { class: 'stack' },
       h('p', { id: 'bio-why', text: Bio.where() === 'file' ? 'This copy of the app is running from a file saved on the device. Face and fingerprint unlock work through a passkey, and a device can only attach a passkey to a web address, so it cannot be set up here.'
         : Bio.where() === 'preview' ? 'This copy is running inside a preview, where passkeys are switched off. Face and fingerprint unlock work through a passkey, so it cannot be set up here.'
@@ -1148,9 +1156,9 @@ async function openSettings() {
     const nk = await VN.changeSecretKey({ ...v, sk: S.sk }, S.session, cur);
     const wasStrict = v.bio && v.bio.mode === 'bio+pass';
     if (wasStrict) delete v.bio;       // the old key was the one locked behind biometrics
-    v.header = nk.header; v.sk = nk.sk; S.sk = nk.sk; await Store.putVault(v); await touchMeta();
+    v.header = nk.header; v.sk = v.forgetSK ? null : nk.sk; S.sk = nk.sk; await Store.putVault(v); await touchMeta();
     if (wasStrict) toast('Biometric unlock was turned off because it guarded the old key. Set it up again in Settings.');
-    return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: v.sk }),
+    return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: S.sk }),
       h('div', { class: 'notice', text: 'Save this now and destroy the old recovery sheet. Backup packages made before this moment still need the old key, so export a fresh package too.' }),
       h('label', { class: 'check', for: 'newsk-ok' }, h('input', { type: 'checkbox', id: 'newsk-ok', onchange: e => { $('#newsk-done').disabled = !e.target.checked; } }), 'I have saved the new Secret Key somewhere other than this device.'),
       h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
@@ -1809,7 +1817,7 @@ function viewSend() {
       h('div', { class: 'row end' }, h('button', { class: 'btn', id: 'f-decline', onclick: declineOffer }, 'Decline'), h('button', { class: 'btn primary', id: 'f-accept', onclick: acceptOffer }, canDir ? 'Choose where to save' : 'Receive'))),
     statusCard('send'), resultCard('send'),
     h('div', { class: 'card' }, h('h2', { text: 'Connection' }),
-      F.link ? h('p', { id: 'f-linked', class: 'good', text: 'Connected to another device. Either one can send to the other.' })
+      F.link ? [h('p', { id: 'f-linked', class: 'good', text: 'Connected to another device. Either one can send to the other.' }), checkLine(F.link, 'f-check')]
              : h('p', { class: 'muted', text: 'Open this tab on both devices, on the same network, and pair them with a code.' }),
       h('div', { class: 'row' }, F.link ? h('button', { class: 'btn', id: 'f-disconnect', onclick: disconnectFiles }, 'Disconnect') : h('button', { class: 'btn primary', id: 'f-connect', onclick: connectFiles }, 'Connect to a device'))),
     F.link ? pickCard('Files to send', h('div', { class: 'stack', style: 'gap:.6rem' },
@@ -2141,6 +2149,9 @@ function scanTextQR() {
       h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', id: 'qr-pick', onclick: () => file.click() }, 'Use a picture of the code'), h('button', { class: 'btn', type: 'button', id: 'qr-cancel', onclick: () => { stop(); close(); } }, 'Cancel')));
   });
 }
+// four words that are the same on both devices only when the connection really is between those two devices
+const checkWords = link => link && link.check ? [0, 1, 2, 3].map(i => WORDS[(((link.check[i * 4] << 24) | (link.check[i * 4 + 1] << 16) | (link.check[i * 4 + 2] << 8) | link.check[i * 4 + 3]) >>> 0) % WORDS.length]).join(' ') : '';
+const checkLine = (link, id) => { const w = checkWords(link); return w ? h('div', { class: 'notice', id }, h('div', { class: 'small', text: 'Safety check: the other device should show these same four words. If it does not, someone may be in the middle; disconnect.' }), h('strong', { class: 'mono', id: id + '-words', text: w })) : null; };
 // Walks two devices through exchanging pairing codes. Resolves to an open link, or undefined if cancelled.
 function pairDialog() {
   if (!Peer.supported()) { toast('This browser cannot make direct connections to other devices.'); return Promise.resolve(undefined); }
@@ -2213,6 +2224,7 @@ async function runPeer(link, hello) {
     const st = await Peer.exchange(ctx(), link, hello);
     if (S.session === session) { if (st.pulled || st.conflicts || st.metaChanged) await afterPull(st); S.unsynced = true; queueSync(1000); }
     await modal('The two devices are in step', close => h('div', { class: 'stack' },
+      checkLine(link, 'peer-check'),
       h('p', { id: 'peer-result', text: st.pulled + ' item(s) received and ' + st.pushed + ' sent.' + (st.conflicts ? ' ' + st.conflicts + ' note(s) had been changed on both devices; the earlier versions are in History.' : '') + (st.rejected ? ' ' + st.rejected + ' item(s) failed their integrity check and were ignored.' : '') }),
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', id: 'peer-done', onclick: () => close() }, 'Done'))));
   } catch (e) { toast((e && e.message) || 'The sync did not finish.'); }

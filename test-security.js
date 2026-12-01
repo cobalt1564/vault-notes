@@ -10,7 +10,7 @@ const fs = require('fs'), path = require('path'), http = require('http');
   const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
   const page = await (await browser.newContext({ viewport: { width: 420, height: 900 }, acceptDownloads: true })).newPage(); const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
-  const toast = t => page.waitForFunction(x => document.querySelector('#toast').textContent.includes(x), t, { timeout: 60000 });
+  const toast = t => page.waitForFunction(x => document.querySelector('#toast').textContent.includes(x), t, { timeout: 60000 }).catch(async e => { throw new Error('waiting for toast "' + t + '" but it says "' + await page.textContent('#toast') + '"; dialog: ' + (await page.locator('.modal').count() ? (await page.textContent('.modal')).slice(0, 200) : 'none')); });
   await page.goto('http://localhost:' + server.address().port + '/'); await page.waitForSelector('#new-vault');
 
   // ---- the page only runs its own scripts and only talks to Dropbox ----
@@ -83,6 +83,20 @@ const fs = require('fs'), path = require('path'), http = require('http');
   if (await page.locator('#tool-back').count()) await page.click('#tool-back'); await page.click('#open-split'); assert.strictEqual(await page.inputValue('#ks-secret'), '');
   assert.strictEqual(await page.evaluate(() => JSON.stringify([T.ks.secret, T.ks.pieces, T.pk.out, T.pk.text])), '["",null,null,""]');
   step('after locking, the Secret Key in the splitter and a decrypted message are gone from the Tools tab');
+
+  // ---- a device can be told not to keep the Secret Key ----
+  await page.click('#tab-notes'); await unlock();
+  const sk = await page.evaluate(() => S.sk); assert(/^V1-/.test(sk)); assert.strictEqual(await page.evaluate(async () => (await Store.vaults())[0].sk), sk, 'kept by default');
+  await page.click('#settings'); await page.click('#set-forgetsk'); await page.click('.modal .btn.danger'); await page.fill('#ask-pass', pass); await page.click('.modal button[type=submit]'); await toast('ask for the Secret Key at every unlock');
+  await page.keyboard.press('Escape');
+  const stored = await page.evaluate(async () => JSON.stringify((await Store.vaults())[0], (k, v) => v instanceof Uint8Array ? '[bytes]' : v)); assert(!stored.includes(sk) && !stored.includes(sk.replace(/-/g, '')), 'the key is no longer anywhere in the stored vault record');
+  await page.click('#lock'); await page.waitForSelector('[data-open]'); assert((await page.textContent('body')).includes('Asks for its Secret Key every time'));
+  await page.click('[data-open]'); await page.waitForSelector('#ul-sk'); await page.fill('#ul-pass', pass); await page.fill('#ul-sk', 'V1-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA-0'); await page.click('#ul-go'); await toast('do not open this vault');
+  await page.fill('#ul-sk', sk); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 });
+  assert.strictEqual(await page.evaluate(async () => (await Store.vaults())[0].sk), null, 'still not kept after a successful unlock'); assert.strictEqual(await page.evaluate(() => S.notes.size), 2);
+  await page.click('#settings'); await page.click('#set-forgetsk'); await toast('kept on this device again'); assert.strictEqual(await page.evaluate(async () => (await Store.vaults())[0].sk), sk);
+  await page.keyboard.press('Escape');
+  step('with "do not keep the Secret Key" on, storage holds no key, every unlock needs it, and a wrong key is refused');
 
   assert.deepStrictEqual(errors, [], 'page errors: ' + errors.join(' | '));
   await browser.close(); server.close();
