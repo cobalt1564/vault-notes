@@ -65,6 +65,11 @@ const PASS = 'correct horse battery staple', FAST = { kdf: { alg: VN.PBKDF, iter
   const ehb = Buffer.from(JSON.stringify(eh)); const hb = Buffer.alloc(4); hb.writeUInt32BE(ehb.length);
   await fails(Arc.open(feed(Buffer.concat([evil.subarray(0, 8), hb, ehb, evil.subarray(12 + hl)])), PASS, memSink()), /outside what the app accepts/, 'absurd work factor');
 
+  // a cut-short archive: complete files before the cut are reported, the partial one is aborted, not left half-written
+  const aborted = []; const trackSink = () => { const out = new Map(); return { out, file: async meta => { const parts = []; return { write: async u8 => { parts.push(Buffer.from(u8)); }, close: async () => { out.set(meta.path, Buffer.concat(parts)); }, abort: async () => { aborted.push(meta.path); } }; } }; };
+  const ts = trackSink(); let err = null; try { await Arc.open(feed(small.subarray(0, bounds[bounds.length - 2])), PASS, ts); } catch (e) { err = e; }
+  assert.deepStrictEqual(err.extracted, ['a.txt']); assert.deepStrictEqual(aborted, ['b.bin']); assert(ts.out.get('a.txt').equals(Buffer.from(text))); assert(!ts.out.has('b.bin'));
+
   // a file changing size while it is read is caught
   await fails(collect(Arc.seal([{ path: 'x', size: 10, stream: async function* () { yield new Uint8Array(7); } }], PASS, FAST)), /changed while/, 'file changed');
 

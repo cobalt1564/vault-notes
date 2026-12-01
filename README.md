@@ -2,7 +2,7 @@
 
 Encrypted notes in a single HTML file, with optional sync. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
 
-**Status:** personal project, version 0.8.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
+**Status:** personal project, version 0.9.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
 
 ## Use it
 

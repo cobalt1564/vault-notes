@@ -35,19 +35,22 @@ const Peer = (() => {
   // messages are JSON, split into small frames so every browser accepts them
   function wrap(pc, ch) {
     const FRAME = 12000, queues = new Map(), waiters = new Map(), parts = new Map();
-    let dead = null, seq = 0;
-    const fail = why => { if (dead) return; dead = new Error(why); for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); };
+    let dead = null, seq = 0, tap = null; const closers = [];
+    try { ch.binaryType = 'arraybuffer'; } catch (e) {}
+    const fail = why => { if (dead) return; dead = new Error(why); for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); for (const f of closers) { try { f(dead); } catch (e) {} } };
     ch.addEventListener('close', () => fail('The connection to the other device closed.'));
     ch.addEventListener('error', () => fail('The connection to the other device was lost.'));
     pc.addEventListener('connectionstatechange', () => { if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) fail('The connection to the other device was lost.'); });
     ch.addEventListener('message', ev => {
-      const s = String(ev.data), a = s.indexOf(':'), b = s.indexOf(':', a + 1), c = s.indexOf(':', b + 1);
+      if (typeof ev.data !== 'string') { if (tap) tap(new Uint8Array(ev.data)); return; }       // raw file data
+      const s = ev.data, a = s.indexOf(':'), b = s.indexOf(':', a + 1), c = s.indexOf(':', b + 1);
       const id = s.slice(0, a), i = +s.slice(a + 1, b), n = +s.slice(b + 1, c);
       const got = parts.get(id) || []; got[i] = s.slice(c + 1); parts.set(id, got);
       if (got.filter(x => x !== undefined).length < n) return;
       parts.delete(id);
       let msg; try { msg = JSON.parse(got.join('')); } catch (e) { return; }
       if (!msg || typeof msg.t !== 'string') return;
+      if (tap) { tap(msg); return; }
       const w = waiters.get(msg.t);
       if (w && w.length) w.shift().res(msg); else { const q = queues.get(msg.t) || []; q.push(msg); queues.set(msg.t, q); }
     });
@@ -67,6 +70,15 @@ const Peer = (() => {
         if (dead) return Promise.reject(dead);
         return new Promise((res, rej) => { const list = waiters.get(type) || []; list.push({ res, rej }); waiters.set(type, list); });
       },
+      // file transfer: every message, text or raw, is handed to one listener in the order it arrived
+      listen(fn) { tap = fn; },
+      onclose(fn) { if (dead) fn(dead); else closers.push(fn); },
+      async sendBytes(u8) {
+        while (ch.bufferedAmount > 1 << 20) { if (dead) throw dead; await sleep(4); }
+        if (dead || ch.readyState !== 'open') throw dead || new Error('The connection to the other device closed.');
+        ch.send(u8);
+      },
+      get open() { return !dead; },
       close() { fail('Closed.'); try { ch.close(); } catch (e) {} try { pc.close(); } catch (e) {} },
     };
   }
@@ -107,7 +119,8 @@ const Peer = (() => {
     const { store, vault } = ctx;
     const mine = await store.manifest(vault.id);
     await link.send({ t: 'hello', proto: 1, vaultId: vault.id, device: ctx.device, meta: VN.metaOut(vault), items: mine });
-    hello = hello || await link.next('hello');
+    hello = hello || await Promise.race([link.next('hello'),
+      link.next('x-hello').then(() => { throw new Error('The other device is in the Files tab. To sync a vault, choose "Sync with another device" in the vault\'s settings there.'); })]);
     if (hello.proto !== 1) throw new Error('The other device is running a different version of the app.');
     if (hello.vaultId !== vault.id) throw new Error('The other device has a different vault open. Open the same vault on both.');
     if (!Array.isArray(hello.items)) throw new Error('The other device sent something unexpected.');

@@ -137,6 +137,16 @@ details>.stack{margin-top:.7rem}
   .meta{grid-template-columns:1fr}
 }
 @media (max-width:520px){.vault{grid-template-columns:1fr}.vault>.row{justify-content:flex-end}}
+.tabs{display:flex;gap:.25rem;border-bottom:1px solid var(--line)}
+.tab{background:none;border:0;border-bottom:3px solid transparent;padding:.5rem .9rem;cursor:pointer;color:var(--muted);font-weight:600;margin-bottom:-1px}
+.tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:1rem;display:grid;gap:.6rem;justify-items:start}
+.drop.over{border-color:var(--accent);background:var(--sunk)}
+.flist{display:grid;gap:.15rem;max-height:14rem;overflow:auto;font-size:.9rem}
+.flist>div{display:grid;grid-template-columns:1fr auto auto;gap:.6rem;align-items:center;padding:.2rem 0;border-bottom:1px solid var(--line)}
+.flist .n{overflow-wrap:anywhere}
+.flist .z{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+progress{width:100%;height:.6rem;accent-color:var(--accent)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -209,17 +219,24 @@ const VN = (() => {
   }
 
   // ---- key derivation ----
-  async function deriveKEK(pass, skBytes, header, vaultId) {
-    const pw = enc.encode(pass.normalize('NFKC')), k = header.kdf;
-    let stretched;
-    if (header.v === 1 && k.alg === PBKDF) {
+  // turns a passphrase into 32 bytes, slowly, by the method named in k
+  async function stretch(pass, k) {
+    const pw = enc.encode(pass.normalize('NFKC'));
+    if (k.alg === PBKDF) {
       const pk = await subtle.importKey('raw', pw, 'PBKDF2', false, ['deriveBits']);
-      stretched = new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-512', salt: k.salt, iterations: k.iter }, pk, 256));
-    } else if (header.v === 1 && k.alg === ARGON) {
-      if (!argon2) throw new Error('This vault is protected with Argon2id, which this page is not able to run.');
-      stretched = new Uint8Array(await argon2({ password: pw, salt: k.salt, m: k.m, t: k.t, p: k.p }));
-      if (stretched.length !== 32) throw new Error('Argon2id returned an unexpected result.');
-    } else throw new Error('This vault uses a newer format than this app understands.');
+      return new Uint8Array(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-512', salt: k.salt, iterations: k.iter }, pk, 256));
+    }
+    if (k.alg === ARGON) {
+      if (!argon2) throw new Error('This is protected with Argon2id, which this page is not able to run.');
+      const out = new Uint8Array(await argon2({ password: pw, salt: k.salt, m: k.m, t: k.t, p: k.p }));
+      if (out.length !== 32) throw new Error('Argon2id returned an unexpected result.');
+      return out;
+    }
+    throw new Error('This uses a newer format than this app understands.');
+  }
+  async function deriveKEK(pass, skBytes, header, vaultId) {
+    if (header.v !== 1) throw new Error('This vault uses a newer format than this app understands.');
+    const stretched = await stretch(pass, header.kdf);
     const ikm = concat(stretched, skBytes);
     const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
     stretched.fill(0); ikm.fill(0);
@@ -430,7 +447,7 @@ const VN = (() => {
 
   return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
     sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage,
-    signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
+    stretch, defaultKdf, signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
 })();
 
 </script>
@@ -777,19 +794,22 @@ const Peer = (() => {
   // messages are JSON, split into small frames so every browser accepts them
   function wrap(pc, ch) {
     const FRAME = 12000, queues = new Map(), waiters = new Map(), parts = new Map();
-    let dead = null, seq = 0;
-    const fail = why => { if (dead) return; dead = new Error(why); for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); };
+    let dead = null, seq = 0, tap = null; const closers = [];
+    try { ch.binaryType = 'arraybuffer'; } catch (e) {}
+    const fail = why => { if (dead) return; dead = new Error(why); for (const list of waiters.values()) for (const w of list) w.rej(dead); waiters.clear(); for (const f of closers) { try { f(dead); } catch (e) {} } };
     ch.addEventListener('close', () => fail('The connection to the other device closed.'));
     ch.addEventListener('error', () => fail('The connection to the other device was lost.'));
     pc.addEventListener('connectionstatechange', () => { if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) fail('The connection to the other device was lost.'); });
     ch.addEventListener('message', ev => {
-      const s = String(ev.data), a = s.indexOf(':'), b = s.indexOf(':', a + 1), c = s.indexOf(':', b + 1);
+      if (typeof ev.data !== 'string') { if (tap) tap(new Uint8Array(ev.data)); return; }       // raw file data
+      const s = ev.data, a = s.indexOf(':'), b = s.indexOf(':', a + 1), c = s.indexOf(':', b + 1);
       const id = s.slice(0, a), i = +s.slice(a + 1, b), n = +s.slice(b + 1, c);
       const got = parts.get(id) || []; got[i] = s.slice(c + 1); parts.set(id, got);
       if (got.filter(x => x !== undefined).length < n) return;
       parts.delete(id);
       let msg; try { msg = JSON.parse(got.join('')); } catch (e) { return; }
       if (!msg || typeof msg.t !== 'string') return;
+      if (tap) { tap(msg); return; }
       const w = waiters.get(msg.t);
       if (w && w.length) w.shift().res(msg); else { const q = queues.get(msg.t) || []; q.push(msg); queues.set(msg.t, q); }
     });
@@ -809,6 +829,15 @@ const Peer = (() => {
         if (dead) return Promise.reject(dead);
         return new Promise((res, rej) => { const list = waiters.get(type) || []; list.push({ res, rej }); waiters.set(type, list); });
       },
+      // file transfer: every message, text or raw, is handed to one listener in the order it arrived
+      listen(fn) { tap = fn; },
+      onclose(fn) { if (dead) fn(dead); else closers.push(fn); },
+      async sendBytes(u8) {
+        while (ch.bufferedAmount > 1 << 20) { if (dead) throw dead; await sleep(4); }
+        if (dead || ch.readyState !== 'open') throw dead || new Error('The connection to the other device closed.');
+        ch.send(u8);
+      },
+      get open() { return !dead; },
       close() { fail('Closed.'); try { ch.close(); } catch (e) {} try { pc.close(); } catch (e) {} },
     };
   }
@@ -849,7 +878,8 @@ const Peer = (() => {
     const { store, vault } = ctx;
     const mine = await store.manifest(vault.id);
     await link.send({ t: 'hello', proto: 1, vaultId: vault.id, device: ctx.device, meta: VN.metaOut(vault), items: mine });
-    hello = hello || await link.next('hello');
+    hello = hello || await Promise.race([link.next('hello'),
+      link.next('x-hello').then(() => { throw new Error('The other device is in the Files tab. To sync a vault, choose "Sync with another device" in the vault\'s settings there.'); })]);
     if (hello.proto !== 1) throw new Error('The other device is running a different version of the app.');
     if (hello.vaultId !== vault.id) throw new Error('The other device has a different vault open. Open the same vault on both.');
     if (!Array.isArray(hello.items)) throw new Error('The other device sent something unexpected.');
@@ -887,6 +917,165 @@ const Peer = (() => {
   return { supported, offer, answer, exchange, pack, unpack };
 })();
 
+// Vault Notes "Files": an encrypted archive format that is written and read as a stream,
+// so large files never have to fit in memory. Passphrase only (no Secret Key), because an
+// archive is meant to be opened on another machine.
+//
+// Layout:  "VNFILES1" | u32 header length | header JSON | chunk, chunk, ... final chunk
+//   chunk: u32 length | AES-256-GCM ciphertext of up to 1 MiB of the (optionally compressed) contents
+//   Each chunk's nonce is a random 4-byte prefix + a 64-bit counter; its authenticated data is the
+//   hash of the header plus a "this is the last chunk" flag, so reordering, cutting short or
+//   swapping the header are all detected.
+// Contents: "VNI1" | u32 list length | JSON list of {path, size, modified} | every file's bytes in order.
+//   File names, sizes and count are therefore inside the encryption.
+const Arc = (() => {
+  const MAGIC = 'VNFILES1', INNER = 'VNI1', CHUNK = 1 << 20;
+  const te = new TextEncoder(), td = new TextDecoder(), subtle = globalThis.crypto.subtle;
+  const u32 = n => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n); return b; };
+  const rd32 = b => new DataView(b.buffer, b.byteOffset, 4).getUint32(0);
+  function join(parts, len) {
+    if (parts.length === 1 && parts[0].length === len) return parts[0];
+    const out = new Uint8Array(len); let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  const cat = (...a) => join(a, a.reduce((n, x) => n + x.length, 0));
+  // keeps a stored path inside the folder it is extracted to, on any operating system
+  function safePath(p) {
+    const segs = String(p || '').split(/[\\/]+/).map(s => s.replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '').trim()).filter(s => s && s !== '.' && s !== '..');
+    return segs.length ? segs.join('/').slice(0, 1000) : 'file';
+  }
+  // hands out exact byte counts from a stream that arrives in pieces of any size
+  function byteReader(iter) {
+    const it = iter[Symbol.asyncIterator]();
+    let parts = [], have = 0, ended = false;
+    const fill = async n => { while (have < n && !ended) { const r = await it.next(); if (r.done) ended = true; else if (r.value.length) { parts.push(r.value); have += r.value.length; } } };
+    return {
+      async take(n) {
+        await fill(n);
+        const want = Math.min(n, have), out = []; let got = 0;
+        while (got < want) {
+          const p = parts[0], need = want - got;
+          if (p.length <= need) { out.push(p); got += p.length; parts.shift(); } else { out.push(p.subarray(0, need)); parts[0] = p.subarray(need); got += need; }
+        }
+        have -= want;
+        return join(out, want);
+      },
+      async more() { await fill(1); return have > 0; },
+    };
+  }
+  // runs a stream of pieces through a browser transform (compression) and gives back a stream of pieces
+  function through(src, transform) {
+    const it = src[Symbol.asyncIterator]();
+    const rs = new ReadableStream({
+      async pull(c) { try { const r = await it.next(); if (r.done) c.close(); else c.enqueue(r.value); } catch (e) { c.error(e); } },
+      cancel() { if (it.return) it.return(); },
+    });
+    const reader = rs.pipeThrough(transform).getReader();
+    return (async function* () { for (;;) { const { value, done } = await reader.read(); if (done) return; yield value; } })();
+  }
+  async function keyFor(pass, kdf) {
+    const stretched = await VN.stretch(pass, kdf);
+    const hk = await subtle.importKey('raw', stretched, 'HKDF', false, ['deriveKey']); stretched.fill(0);
+    return subtle.deriveKey({ name: 'HKDF', hash: 'SHA-512', salt: kdf.salt, info: te.encode('vaultnotes/files/v1') }, hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  function nonce(prefix, counter) { const iv = new Uint8Array(12); iv.set(prefix, 0); new DataView(iv.buffer).setBigUint64(4, BigInt(counter)); return iv; }
+  const aad = (base, final) => cat(base, new Uint8Array([final ? 1 : 0]));
+
+  // files: [{ path, size, mtime, stream() -> async iterable of Uint8Array }]. Yields the archive piece by piece.
+  async function* seal(files, pass, opts = {}) {
+    const kdf = { ...VN.defaultKdf(), ...(opts.kdf || {}), salt: VN.rand(16) }, np = VN.rand(4);
+    const z = opts.compress !== false && typeof CompressionStream !== 'undefined';
+    const hdr = te.encode(JSON.stringify({ v: 1, kdf: { ...kdf, salt: VN.b64(kdf.salt) }, z: z ? 1 : 0, cs: CHUNK, np: VN.b64(np) }));
+    const key = await keyFor(pass, kdf), base = new Uint8Array(await subtle.digest('SHA-256', hdr));
+    yield cat(te.encode(MAGIC), u32(hdr.length), hdr);
+    const list = te.encode(JSON.stringify({ files: files.map(f => ({ p: safePath(f.path), s: f.size, m: f.mtime || 0 })) }));
+    async function* plain() {
+      yield cat(te.encode(INNER), u32(list.length), list);
+      for (const f of files) {
+        let n = 0;
+        for await (const piece of f.stream()) { n += piece.length; if (opts.onProgress) opts.onProgress(piece.length); yield piece; }
+        if (n !== f.size) throw new Error('"' + f.path + '" changed while it was being read. Nothing usable was written.');
+      }
+    }
+    const rd = byteReader(z ? through(plain(), new CompressionStream('deflate-raw')) : plain());
+    let cur = await rd.take(CHUNK), counter = 0;
+    for (;;) {
+      const final = !(await rd.more());
+      const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv: nonce(np, counter++), additionalData: aad(base, final) }, key, cur));
+      yield cat(u32(ct.length), ct);
+      if (final) return;
+      cur = await rd.take(CHUNK);
+    }
+  }
+
+  // source: async iterable of the archive's bytes. sink.file({path, size, mtime}) -> { write(bytes), close() }.
+  async function open(source, pass, sink, opts = {}) {
+    const rd = byteReader(source);
+    const head = await rd.take(12);
+    if (head.length < 12 || td.decode(head.subarray(0, 8)) !== MAGIC) throw new Error('This is not a Vault Notes encrypted file.');
+    const hl = rd32(head.subarray(8)); if (hl > 4096) throw new Error('This is not a Vault Notes encrypted file.');
+    const hdr = await rd.take(hl); let h;
+    try { h = JSON.parse(td.decode(hdr)); } catch (e) { throw new Error('This is not a Vault Notes encrypted file.'); }
+    if (h.v !== 1) throw new Error('This file was made by a newer version of the app.');
+    const k = h.kdf || {};
+    if (!(h.cs > 0 && h.cs <= 1 << 24) || (k.m && !(k.m <= 1048576 && k.t <= 16 && k.p <= 4)) || (k.iter && !(k.iter <= 10000000))) throw new Error('This file asks for settings outside what the app accepts.');
+    const key = await keyFor(pass, { ...k, salt: VN.unb64(k.salt) }), np = VN.unb64(h.np), base = new Uint8Array(await subtle.digest('SHA-256', hdr));
+    async function* plain() {
+      for (let counter = 0; ; counter++) {
+        const lb = await rd.take(4); if (lb.length < 4) throw new Error('The file is incomplete.');
+        const len = rd32(lb); if (len < 16 || len > h.cs + 16) throw new Error('The file is damaged.');
+        const ct = await rd.take(len); if (ct.length < len) throw new Error('The file is incomplete.');
+        const final = !(await rd.more()); let pt;
+        try { pt = new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: nonce(np, counter), additionalData: aad(base, final) }, key, ct)); }
+        catch (e) { throw new Error(counter === 0 ? 'Wrong passphrase, or the file is damaged.' : final ? 'The file is incomplete or was altered.' : 'The file is damaged or was altered.'); }
+        if (opts.onProgress) opts.onProgress(len + 4);
+        yield pt;
+        if (final) return;
+      }
+    }
+    const ir = byteReader(h.z ? through(plain(), new DecompressionStream('deflate-raw')) : plain());
+    const ih = await ir.take(8);
+    if (ih.length < 8 || td.decode(ih.subarray(0, 4)) !== INNER) throw new Error('The file is damaged.');
+    const ll = rd32(ih.subarray(4)); if (ll > 64 << 20) throw new Error('The file is damaged.');
+    const list = JSON.parse(td.decode(await ir.take(ll))), seen = new Set(), done = [];
+    let w = null;
+    try {
+      for (const f of list.files) {
+        let path = safePath(f.p); for (let i = 2; seen.has(path.toLowerCase()); i++) path = safePath(f.p).replace(/(\.[^./]*)?$/, ' (' + i + ')$1');
+        seen.add(path.toLowerCase());
+        w = await sink.file({ path, size: f.s, mtime: f.m });
+        let left = f.s;
+        while (left > 0) {
+          const piece = await ir.take(Math.min(left, 1 << 18));
+          if (!piece.length) throw new Error('The file is incomplete.');
+          await w.write(piece); left -= piece.length;
+        }
+        await w.close(); w = null; done.push(path);
+      }
+      while ((await ir.take(1 << 16)).length) { /* read to the end so the final chunk is checked */ }
+    } catch (e) {
+      if (w && w.abort) { try { await w.abort(); } catch (x) {} }      // never leave a half-written file behind
+      e.extracted = done; throw e;
+    }
+    return done;
+  }
+
+  // A fingerprint of a byte stream that can be computed as the bytes go past: SHA-256 of each 1 MiB piece, then SHA-256 of those.
+  function fingerprint() {
+    const P = 1 << 20; let parts = [], len = 0, total = 0; const digests = [];
+    const flush = async () => { digests.push(new Uint8Array(await subtle.digest('SHA-256', join(parts, len)))); parts = []; len = 0; };
+    return {
+      async push(u8) {
+        total += u8.length;
+        for (let off = 0; off < u8.length;) { const n = Math.min(P - len, u8.length - off); parts.push(u8.subarray(off, off + n)); len += n; off += n; if (len === P) await flush(); }
+      },
+      async done() { if (len || !digests.length) await flush(); return VN.b64(new Uint8Array(await subtle.digest('SHA-256', join(digests, digests.length * 32)))) + ':' + total; },
+    };
+  }
+  return { seal, open, safePath, fingerprint, byteReader, CHUNK };
+})();
+
 </script>
 <script>
 /* Argon2id: hash-wasm 4.12.0 (MIT), bundled so nothing is fetched at run time */
@@ -901,7 +1090,7 @@ const Peer = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.8.0';
+const APP_VERSION = '0.9.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1207,7 +1396,8 @@ async function lock(opts = {}) {
   try { S.vaults = await Store.vaults(); } catch (e) {}
   if (!pinOK) { S.pin = null; S.vault = null; }
   else S.vault = S.vaults.find(x => x.id === S.vault.id) || S.vault;
-  S.view = pinOK ? 'pin' : 'picker'; render();
+  if (S.view !== 'files') S.view = pinOK ? 'pin' : 'picker';
+  render();
   if (opts.reason) toast(opts.reason);
 }
 async function exportVaults(vaults) {
@@ -1239,7 +1429,7 @@ async function importPackage(file) {
 // ---------- screens ----------
 function render() {
   const app = $('#app');
-  const views = { picker: viewPicker, create: viewCreate, recovery: viewRecovery, unlock: viewUnlock, pin: viewPin, app: viewApp };
+  const views = { picker: viewPicker, create: viewCreate, recovery: viewRecovery, unlock: viewUnlock, pin: viewPin, app: viewApp, files: viewFiles };
   app.replaceChildren(views[S.view]());
   if (S.view === 'app') { renderNav(); renderList(); renderEditor(); showSync(); showBackup(); }
 }
@@ -1269,7 +1459,8 @@ function viewPicker() {
   });
   return h('main', { class: 'screen' },
     h('div', { class: 'brand' }, h('h1', { text: 'Vault Notes' }), h('span', { class: 'small muted mono', text: 'v' + APP_VERSION })),
-    h('p', { class: 'muted', text: 'Notes and files are encrypted on this device before they are stored. Nothing is sent anywhere.' }),
+    tabs('notes'),
+    h('p', { class: 'muted', text: 'Notes and files are encrypted on this device before they are stored. Nothing is sent anywhere unless you switch on sync.' }),
     !S.durable && h('div', { class: 'notice', text: 'This browser is not letting the app store data, so anything you create here disappears when the page closes. Export a package before you leave.' }),
     cards.length ? cards : h('div', { class: 'card' }, h('h2', { text: 'No vaults on this device yet' }),
       h('p', { class: 'muted', text: 'A vault is a locked container with its own passphrase and Secret Key. Most people start with one for everyday notes.' })),
@@ -1407,6 +1598,7 @@ function viewApp() {
       h('button', { class: 'btn primary', id: 'new-note', onclick: newNote }, 'New note'),
       h('button', { class: 'btn small', id: 'sync-btn', hidden: true, title: 'Sync now', onclick: () => syncNow(true) }, 'Sync'),
       h('button', { class: 'btn small danger', id: 'backup-btn', hidden: true, onclick: resumeBackup }, 'Resume backup'),
+      h('button', { class: 'btn small', id: 'to-files', title: 'Encrypt or send files. The vault stays open.', onclick: async () => { await saveCurrent(); S.view = 'files'; render(); } }, 'Files'),
       h('button', { class: 'btn', id: 'settings', onclick: openSettings }, 'Settings'),
       h('button', { class: 'btn', id: 'lock', onclick: () => lock() }, 'Lock')),
     h('div', { class: 'panes' }, h('nav', { class: 'nav', id: 'nav', 'aria-label': 'Folders and tags' }), h('div', { class: 'list', id: 'list' }), h('section', { class: 'editor', id: 'editor' })));
@@ -2020,6 +2212,318 @@ async function addFromDropbox() {
   S.pendingDbx = { vaultId: vault.id, appKey: r.appKey, refresh: r.refresh };
   S.vault = S.vaults.find(x => x.id === vault.id); S.askSK = false; S.view = 'unlock'; render();
   toast('Found "' + vault.name + '". Enter its Secret Key and passphrase to finish.');
+}
+
+// ---------- Files tab: encrypt, open and send files. Never touches vault keys or vault storage. ----------
+const F = { picked: [], link: null, busy: false, offer: null, inc: null, out: null, result: null, status: '', done: 0, total: 0, chain: Promise.resolve(), draft: '', texts: [], textOut: null };
+const FRAME = 16384, WINDOW = 8 << 20;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const defer = () => { const d = {}; d.promise = new Promise((res, rej) => { d.resolve = res; d.reject = rej; }); d.promise.catch(() => {}); return d; };
+const canPick = () => window.self === window.top;
+function tabs(active) {
+  const tab = (id, label, on, go) => h('button', { class: 'tab', role: 'tab', id: 'tab-' + id, 'aria-selected': String(on), onclick: go }, label);
+  return h('div', { class: 'tabs', role: 'tablist' },
+    tab('notes', 'Notes', active === 'notes', () => { S.view = S.session ? 'app' : 'picker'; render(); }),
+    tab('files', 'Files', active === 'files', () => { S.view = 'files'; render(); }));
+}
+async function* readFile(file) {
+  const r = file.stream().getReader();
+  try { for (;;) { const { value, done } = await r.read(); if (done) return; yield value; } } finally { try { r.releaseLock(); } catch (e) {} }
+}
+const asSource = p => ({ path: p.path, size: p.file.size, mtime: p.file.lastModified || 0, stream: () => readFile(p.file) });
+function addPicked(list) {
+  const have = new Set(F.picked.map(p => p.path));
+  for (const { path, file } of list) { const clean = Arc.safePath(path); if (!have.has(clean)) { have.add(clean); F.picked.push({ path: clean, file }); } }
+  F.result = null; renderFiles();
+}
+// a dropped folder arrives as a tree of entries; flatten it to files with their relative paths
+async function fromDrop(dt) {
+  const out = [], walk = async (entry, prefix) => {
+    if (entry.isFile) out.push({ path: prefix + entry.name, file: await new Promise((res, rej) => entry.file(res, rej)) });
+    else if (entry.isDirectory) {
+      const rd = entry.createReader();
+      for (;;) { const batch = await new Promise((res, rej) => rd.readEntries(res, rej)); if (!batch.length) break; for (const e of batch) await walk(e, prefix + entry.name + '/'); }
+    }
+  };
+  const entries = [...(dt.items || [])].map(i => i.webkitGetAsEntry ? i.webkitGetAsEntry() : null).filter(Boolean);
+  if (entries.length) { for (const e of entries) await walk(e, ''); return out; }
+  return [...dt.files].map(f => ({ path: f.name, file: f }));
+}
+// where output goes: straight to disk where the browser allows it, otherwise held in memory and then saved
+async function fileOut(name) {
+  if (canPick() && typeof window.showSaveFilePicker === 'function') {
+    const hnd = await window.showSaveFilePicker({ suggestedName: name }), w = await hnd.createWritable();
+    return { where: '"' + hnd.name + '"', write: u8 => w.write(u8), close: () => w.close(), abort: () => w.abort().catch(() => {}) };
+  }
+  const parts = [];
+  return { where: 'your downloads as "' + name + '"', write: async u8 => { parts.push(u8); }, abort: async () => {},
+    close: async () => { if (!(await saveFile(name, new Blob(parts, { type: 'application/octet-stream' })))) throw new Error('The browser did not save the file.'); } };
+}
+async function folderOut() {
+  if (canPick() && typeof window.showDirectoryPicker === 'function') {
+    const dir = await window.showDirectoryPicker({ mode: 'readwrite', id: 'vault-notes-files' });
+    return { where: 'the folder "' + dir.name + '"', kept: null, file: async meta => {
+      const segs = Arc.safePath(meta.path).split('/'), name = segs[segs.length - 1]; let d = dir;
+      for (const seg of segs.slice(0, -1)) d = await d.getDirectoryHandle(seg, { create: true });
+      let existed = true; try { await d.getFileHandle(name); } catch (e) { existed = false; }
+      const w = await (await d.getFileHandle(name, { create: true })).createWritable();
+      // giving up part-way keeps a file that was already there, and removes the empty one this created
+      return { write: u8 => w.write(u8), close: () => w.close(), abort: async () => { await w.abort().catch(() => {}); if (!existed) await d.removeEntry(name).catch(() => {}); } };
+    } };
+  }
+  const kept = [];
+  return { where: 'this page, ready to save', kept, file: async meta => { const parts = []; return { write: async u8 => { parts.push(u8); }, abort: async () => {}, close: async () => { kept.push({ path: Arc.safePath(meta.path), blob: new Blob(parts) }); } }; } };
+}
+function fstatus(text, done, total) {
+  F.status = text; if (done !== undefined) { F.done = done; F.total = total; }
+  const t = $('#f-status'), bar = $('#f-bar'); if (!t) return;
+  t.textContent = text + (F.total > 0 ? ' ' + fmtSize(F.done) + ' of ' + fmtSize(F.total) : F.done ? ' ' + fmtSize(F.done) : '');
+  if (bar) { bar.hidden = !(F.total > 0 && F.busy); bar.max = F.total || 1; bar.value = Math.min(F.done, F.total || 1); }
+}
+function newPassphrase(title, note) {
+  return modal(title, close => {
+    const a = h('input', { id: 'fp-1', type: 'password', autocomplete: 'new-password' }), b = h('input', { id: 'fp-2', type: 'password', autocomplete: 'new-password' });
+    const z = h('input', { type: 'checkbox', id: 'fp-z', checked: true }), hint = h('div', { class: 'small muted', text: 'Six or more random words works well. There is no Secret Key here, so the passphrase is the whole lock.' });
+    a.addEventListener('input', () => { hint.textContent = strength(a.value).label; });
+    const f = h('form', { class: 'stack' }, note && h('p', { class: 'muted', text: note }),
+      h('label', {}, 'Passphrase (spaces are allowed and count)', a), hint, h('label', {}, 'Passphrase again', b),
+      h('label', { class: 'check', for: 'fp-z' }, z, 'Compress the contents (smaller for documents; no gain for photos and video)'),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'fp-go' }, 'Continue')));
+    f.addEventListener('submit', e => { e.preventDefault(); const s = strength(a.value); if (!s.ok) return toast(s.label); if (a.value !== b.value) return toast('The two passphrases do not match.'); close({ pass: a.value, compress: z.checked }); });
+    return f;
+  });
+}
+async function encryptPicked() {
+  if (F.busy) return toast('Something is already running.');
+  if (!F.picked.length) return toast('Add some files first.');
+  const r = await newPassphrase('Encrypt ' + F.picked.length + ' file' + (F.picked.length > 1 ? 's' : ''), 'Everything is sealed into one file. Names, sizes and the number of files are hidden.'); if (!r) return;
+  const name = (F.picked.length === 1 ? F.picked[0].path.split('/').pop() : 'files-' + new Date().toISOString().slice(0, 10)) + '.vnfiles';
+  let out; try { out = await fileOut(name); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a save dialog here.'); }
+  const total = F.picked.reduce((n, p) => n + p.file.size, 0); let done = 0;
+  F.busy = true; F.result = null; renderFiles(); fstatus('Encrypting…', 0, total);
+  try {
+    for await (const piece of Arc.seal(F.picked.map(asSource), r.pass, { compress: r.compress, onProgress: n => { done += n; fstatus('Encrypting…', done, total); } })) await out.write(piece);
+    await out.close();
+    F.busy = false; F.result = { text: 'Encrypted ' + F.picked.length + ' file' + (F.picked.length > 1 ? 's' : '') + ' into ' + out.where + '. Open it here on the other machine with the same passphrase.' }; F.picked = []; fstatus('', 0, 0);
+  } catch (e) { await out.abort(); F.busy = false; fstatus('', 0, 0); toast((e && e.message) || 'Encrypting did not finish.'); }
+  renderFiles();
+}
+async function openArchive(file) {
+  if (F.busy) return toast('Something is already running.');
+  const pass = await askPassphrase('Open "' + file.name + '"', 'Enter the passphrase this file was encrypted with.'); if (pass == null) return;
+  let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
+  let done = 0; F.busy = true; F.result = null; renderFiles(); fstatus('Decrypting…', 0, file.size);
+  try {
+    const names = await Arc.open(readFile(file), pass, sink, { onProgress: n => { done += n; fstatus('Decrypting…', done, file.size); } });
+    F.result = { text: 'Decrypted ' + names.length + ' file' + (names.length === 1 ? '' : 's') + ' to ' + sink.where + '.', files: names, kept: sink.kept };
+  } catch (e) {
+    const got = (e && e.extracted) || [];
+    if (got.length) F.result = { text: 'Stopped: ' + e.message + ' ' + got.length + ' file' + (got.length === 1 ? ' was' : 's were') + ' fully extracted to ' + sink.where + ' before the problem; the rest of the contents are missing.', files: got, kept: sink.kept };
+    toast((e && e.message) || 'The file could not be opened.');
+  }
+  F.busy = false; fstatus('', 0, 0); renderFiles();
+}
+// ---- direct transfer between two paired devices ----
+async function connectFiles() {
+  const link = await pairDialog(); if (!link) return;
+  F.link = link; F.offer = null; F.inc = null; F.chain = Promise.resolve();
+  link.listen(m => { F.chain = F.chain.then(() => onFilesMsg(m)).catch(failIncoming); });
+  link.onclose(() => {
+    if (F.link !== link) return;
+    F.link = null; F.offer = null; if (F.textAck) F.textAck.reject(new Error('The connection to the other device closed.'));
+    const err = new Error('The connection to the other device closed.');
+    if (F.out) { F.out.accepted.reject(err); F.out.finished.reject(err); }
+    if (F.inc) failIncoming(err);
+    if (S.view === 'files') renderFiles();
+  });
+  link.send({ t: 'x-hello', proto: 1 }).catch(() => {});
+  renderFiles(); toast('Connected. Either device can now send files to the other.');
+}
+function disconnectFiles() { const l = F.link; if (l) l.close(); }
+async function failIncoming(e) {
+  const inc = F.inc; F.inc = null;
+  if (inc && inc.cur) { try { await inc.cur.w.abort(); } catch (x) {} }
+  if (inc && F.link) F.link.send({ t: 'x-fail', id: inc.id, why: (e && e.message) || 'failed' }).catch(() => {});
+  F.busy = false; fstatus('', 0, 0); toast((e && e.message) || 'Receiving did not finish.'); if (S.view === 'files') renderFiles();
+}
+async function onFilesMsg(m) {
+  const link = F.link; if (!link) return;
+  if (m instanceof Uint8Array) {
+    const inc = F.inc; if (!inc || !inc.cur) return;
+    await inc.cur.w.write(m); await inc.cur.fp.push(m); inc.got += m.length;
+    if (inc.got - inc.acked >= 262144) { inc.acked = inc.got; link.send({ t: 'x-ack', id: inc.id, n: inc.got }).catch(() => {}); }
+    fstatus('Receiving…', inc.got, inc.total); return;
+  }
+  const out = F.out && F.out.id === m.id ? F.out : null, inc = F.inc && F.inc.id === m.id ? F.inc : null;
+  if (m.t === 'hello') return toast('The other device is trying to sync a vault. Ask it to open the Files tab instead.');
+  if (m.t === 'x-text') {
+    if (typeof m.text !== 'string' || m.text.length > 1000000) return;
+    F.texts.unshift({ text: m.text, at: Date.now() }); F.texts.length = Math.min(F.texts.length, 20);
+    link.send({ t: 'x-text-ok', n: m.n }).catch(() => {});
+    if (S.view === 'files') renderFiles(); else toast('Text arrived from the other device. Open the Files tab.');
+    return;
+  }
+  if (m.t === 'x-text-ok') { if (F.textAck) F.textAck.resolve(); return; }
+  if (m.t === 'x-offer') {
+    if (F.busy || F.inc || F.offer) return link.send({ t: 'x-decline', id: m.id, why: 'busy' });
+    if (!Array.isArray(m.files) || !m.files.length || m.files.length > 50000) return link.send({ t: 'x-decline', id: m.id, why: 'bad' });
+    F.offer = { id: String(m.id), sealed: !!m.sealed, total: m.total > 0 ? m.total : 0, files: m.files.map(f => ({ path: Arc.safePath(f.path), size: f.size > 0 ? f.size : 0 })) };
+    F.result = null; if (S.view === 'files') renderFiles(); else toast('Another device wants to send you files. Open the Files tab.');
+  }
+  else if (m.t === 'x-accept' && out) out.accepted.resolve();
+  else if (m.t === 'x-decline' && out) out.accepted.reject(new Error(m.why === 'busy' ? 'The other device is busy with another transfer.' : 'The other device declined the files.'));
+  else if (m.t === 'x-ack' && out) out.acked = m.n;
+  else if (m.t === 'x-ok' && out) out.finished.resolve();
+  else if (m.t === 'x-fail') { const err = new Error('The other device stopped the transfer: ' + String(m.why || 'unknown reason')); if (out) { out.accepted.reject(err); out.finished.reject(err); } else if (inc) { F.inc = null; if (inc.cur) await inc.cur.w.abort(); F.busy = false; fstatus('', 0, 0); toast(err.message); renderFiles(); } }
+  else if (m.t === 'x-file' && inc) {
+    const meta = inc.files[m.i]; if (!meta || inc.cur) throw new Error('The other device sent something unexpected.');
+    inc.cur = { path: meta.path, w: await inc.sink.file(meta), fp: Arc.fingerprint() };
+  }
+  else if (m.t === 'x-end' && inc && inc.cur) {
+    await inc.cur.w.close();
+    if ((await inc.cur.fp.done()) !== m.fp) throw new Error('"' + inc.cur.path + '" did not arrive intact. The transfer was stopped.');
+    inc.names.push(inc.cur.path); inc.cur = null;
+  }
+  else if (m.t === 'x-done' && inc) {
+    await link.send({ t: 'x-ok', id: inc.id });
+    F.inc = null; F.busy = false; fstatus('', 0, 0);
+    F.result = { text: 'Received ' + inc.names.length + ' file' + (inc.names.length === 1 ? '' : 's') + ' into ' + inc.sink.where + '.' + (inc.sealed ? ' It is still encrypted: open it below with the passphrase the sender chose.' : ''), files: inc.names, kept: inc.sink.kept };
+    if (S.view === 'files') renderFiles(); else toast('Files received. Open the Files tab.');
+  }
+}
+async function acceptOffer() {
+  const o = F.offer, link = F.link; if (!o || !link) return;
+  let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
+  if (F.offer !== o || !F.link) return;
+  F.offer = null; F.busy = true; F.inc = { ...o, sink, got: 0, acked: 0, names: [], cur: null };
+  renderFiles(); fstatus('Receiving…', 0, o.total);
+  await link.send({ t: 'x-accept', id: o.id });
+}
+function declineOffer() { const o = F.offer; F.offer = null; if (o && F.link) F.link.send({ t: 'x-decline', id: o.id }).catch(() => {}); renderFiles(); }
+async function sendPicked() {
+  const link = F.link; if (!link) return;
+  if (F.busy || F.offer) return toast('Finish or decline the current transfer first.');
+  if (!F.picked.length) return toast('Add some files first.');
+  let sources = F.picked.map(asSource), total = F.picked.reduce((n, p) => n + p.file.size, 0); const sealed = !!($('#f-sealed') && $('#f-sealed').checked), count = sources.length;
+  if (sealed) {
+    const r = await newPassphrase('Send encrypted', 'The files are sealed into one encrypted file before they leave this device, and arrive still encrypted.'); if (!r) return;
+    const inner = sources; sources = [{ path: 'files-' + new Date().toISOString().slice(0, 10) + '.vnfiles', size: 0, stream: () => Arc.seal(inner, r.pass, { compress: r.compress }) }]; total = 0;
+  }
+  const out = F.out = { id: VN.uuid().slice(0, 8), accepted: defer(), finished: defer(), sent: 0, acked: 0 };
+  F.busy = true; F.result = null; renderFiles(); fstatus('Waiting for the other device to accept…', 0, 0);
+  try {
+    await link.send({ t: 'x-offer', id: out.id, sealed, total, files: sources.map(x => ({ path: x.path, size: x.size })) });
+    await out.accepted.promise;
+    for (let i = 0; i < sources.length; i++) {
+      await link.send({ t: 'x-file', id: out.id, i });
+      const fp = Arc.fingerprint();
+      for await (const piece of sources[i].stream()) {
+        for (let o = 0; o < piece.length; o += FRAME) {
+          while (out.sent - out.acked > WINDOW) { await Promise.race([sleep(6), out.finished.promise]); if (!link.open) throw new Error('The connection to the other device closed.'); }
+          const fr = piece.subarray(o, o + FRAME); await link.sendBytes(fr); out.sent += fr.length;
+        }
+        await fp.push(piece); fstatus('Sending…', out.sent, total);
+      }
+      await link.send({ t: 'x-end', id: out.id, i, fp: await fp.done() });
+    }
+    await link.send({ t: 'x-done', id: out.id });
+    fstatus('Waiting for the other device to confirm…', out.sent, total);
+    await out.finished.promise;
+    F.result = { text: 'Sent ' + count + ' file' + (count > 1 ? 's' : '') + (sealed ? ', encrypted,' : '') + ' and the other device confirmed ' + (sealed ? 'it' : 'each one') + ' arrived intact.' }; F.picked = [];
+  } catch (e) {
+    if (link.open) link.send({ t: 'x-fail', id: out.id, why: (e && e.message) || 'failed' }).catch(() => {});
+    toast((e && e.message) || 'Sending did not finish.');
+  }
+  F.out = null; F.busy = false; fstatus('', 0, 0); if (S.view === 'files') renderFiles();
+}
+// ---- text: straight to the paired device, or as an encrypted block to paste anywhere ----
+const ARMOR = ['-----VAULT NOTES ENCRYPTED TEXT-----', '-----END VAULT NOTES ENCRYPTED TEXT-----'];
+async function sendText() {
+  const link = F.link, text = F.draft; if (!link) return;
+  if (!text.trim()) return toast('Type or paste some text first.');
+  if (text.length > 1000000) return toast('That is too long to send as text. Save it as a file and send the file.');
+  F.textAck = defer();
+  try {
+    await link.send({ t: 'x-text', text, n: Date.now() });
+    await Promise.race([F.textAck.promise, sleep(15000).then(() => { throw new Error('The other device did not confirm it received the text.'); })]);
+    F.draft = ''; renderFiles(); toast('Sent. The other device has it.');
+  } catch (e) { toast((e && e.message) || 'The text was not sent.'); }
+}
+async function encryptText() {
+  const text = F.draft; if (!text.trim()) return toast('Type or paste some text first.');
+  const r = await newPassphrase('Encrypt this text', 'You get a block of characters that is safe to paste into an email or chat. Send the passphrase by a different route.'); if (!r) return;
+  try {
+    const data = new TextEncoder().encode(text), parts = [];
+    for await (const p of Arc.seal([{ path: 'message.txt', size: data.length, stream: async function* () { yield data; } }], r.pass, { compress: r.compress })) parts.push(p);
+    const b64 = VN.b64(new Uint8Array(await new Blob(parts).arrayBuffer()));
+    F.textOut = { kind: 'block', text: ARMOR[0] + '\n' + b64.match(/.{1,64}/g).join('\n') + '\n' + ARMOR[1] }; F.draft = ''; renderFiles();
+  } catch (e) { toast((e && e.message) || 'The text could not be encrypted.'); }
+}
+async function decryptText() {
+  const m = F.draft.replace(/\r/g, '').match(/-----VAULT NOTES ENCRYPTED TEXT-----([\s\S]*?)-----END VAULT NOTES ENCRYPTED TEXT-----/);
+  if (!m) return toast('Paste the whole encrypted block first, including its first and last lines.');
+  const pass = await askPassphrase('Decrypt this text', 'Enter the passphrase it was encrypted with.'); if (pass == null) return;
+  try {
+    const bytes = VN.unb64(m[1].replace(/[^A-Za-z0-9+/=]/g, '')), got = [];
+    await Arc.open((async function* () { yield bytes; })(), pass, { file: async () => ({ write: async u8 => { got.push(u8); }, close: async () => {} }) });
+    F.textOut = { kind: 'plain', text: await new Blob(got).text() }; F.draft = ''; renderFiles();
+  } catch (e) { toast((e && e.message) === 'This is not a Vault Notes encrypted file.' ? 'That block is damaged or incomplete.' : (e && e.message) || 'The text could not be decrypted.'); }
+}
+function renderFiles() { if (S.view === 'files') { const a = $('#app'); const y = a.querySelector('main') ? document.scrollingElement.scrollTop : 0; a.replaceChildren(viewFiles()); document.scrollingElement.scrollTop = y; fstatus(F.status); } }
+function viewFiles() {
+  const addIn = h('input', { type: 'file', id: 'f-add', multiple: true, hidden: true, onchange: e => { addPicked([...e.target.files].map(f => ({ path: f.name, file: f }))); e.target.value = ''; } });
+  const dirIn = h('input', { type: 'file', id: 'f-adddir', webkitdirectory: true, hidden: true, onchange: e => { addPicked([...e.target.files].map(f => ({ path: f.webkitRelativePath || f.name, file: f }))); e.target.value = ''; } });
+  const openIn = h('input', { type: 'file', id: 'f-open', accept: '.vnfiles', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) openArchive(f); } });
+  const total = F.picked.reduce((n, p) => n + p.file.size, 0);
+  const drop = h('div', { class: 'drop', id: 'f-drop' },
+    F.picked.length ? h('div', { class: 'flist', id: 'f-list' }, F.picked.map((p, i) => h('div', {}, h('span', { class: 'n', text: p.path }), h('span', { class: 'z', text: fmtSize(p.file.size) }),
+        h('button', { class: 'btn small', disabled: F.busy, 'aria-label': 'Remove ' + p.path, onclick: () => { F.picked.splice(i, 1); renderFiles(); } }, 'Remove'))))
+      : h('p', { class: 'muted', text: 'Drop files or folders here, or add them with the buttons.' }),
+    F.picked.length ? h('p', { class: 'small muted', id: 'f-count', text: F.picked.length + ' file' + (F.picked.length > 1 ? 's' : '') + ', ' + fmtSize(total) + ' in total' }) : null,
+    h('div', { class: 'row' }, h('button', { class: 'btn', disabled: F.busy, onclick: () => addIn.click() }, 'Add files'), h('button', { class: 'btn', disabled: F.busy, onclick: () => dirIn.click() }, 'Add a folder'),
+      F.picked.length > 1 && h('button', { class: 'btn', disabled: F.busy, onclick: () => { F.picked = []; renderFiles(); } }, 'Clear')));
+  drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', async e => { e.preventDefault(); drop.classList.remove('over'); if (F.busy) return; try { addPicked(await fromDrop(e.dataTransfer)); } catch (x) { toast('Those could not be read. Try the Add buttons.'); } });
+  const o = F.offer, res = F.result;
+  return h('main', { class: 'screen' },
+    h('div', { class: 'brand' }, h('h1', { text: 'Vault Notes' }), h('span', { class: 'small muted mono', text: 'v' + APP_VERSION })),
+    tabs('files'),
+    h('p', { class: 'muted', text: 'Encrypt files to move them safely, or send them straight to another device. Nothing here is stored by the app, and your vaults are not involved.' }),
+    o && h('div', { class: 'card', id: 'f-offer' }, h('h2', { text: 'Another device wants to send you ' + (o.sealed ? 'an encrypted file' : o.files.length + ' file' + (o.files.length > 1 ? 's' : '')) }),
+      h('div', { class: 'flist' }, o.files.slice(0, 200).map(f => h('div', {}, h('span', { class: 'n', text: f.path }), h('span', { class: 'z', text: f.size ? fmtSize(f.size) : '' }), h('span')))),
+      h('p', { class: 'small muted', text: (o.total ? fmtSize(o.total) + ' in total. ' : '') + (canPick() && window.showDirectoryPicker ? 'Files with the same names in the folder you choose are replaced.' : 'This browser holds the files in memory until you save them, so very large files may not fit.') }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', id: 'f-decline', onclick: declineOffer }, 'Decline'), h('button', { class: 'btn primary', id: 'f-accept', onclick: acceptOffer }, canPick() && window.showDirectoryPicker ? 'Choose where to save' : 'Receive'))),
+    (F.status || F.busy) && h('div', { class: 'card', id: 'f-progress' }, h('p', { id: 'f-status', 'aria-live': 'polite' }), h('progress', { id: 'f-bar', hidden: true })),
+    res && h('div', { class: 'card', id: 'f-result' }, h('p', { text: res.text }),
+      res.kept && res.kept.length ? h('div', { class: 'flist' }, res.kept.map((k, i) => h('div', {}, h('span', { class: 'n', text: k.path }), h('span', { class: 'z', text: fmtSize(k.blob.size) }),
+        h('button', { class: 'btn small', id: 'f-save-' + i, onclick: () => saveFile(k.path.split('/').pop(), k.blob) }, 'Save')))) : null,
+      res.files && !res.kept ? h('details', {}, h('summary', { text: 'Show the file names' }), h('div', { class: 'flist' }, res.files.slice(0, 500).map(n => h('div', {}, h('span', { class: 'n', text: n }), h('span'), h('span'))))) : null),
+    h('div', { class: 'card' }, h('h2', { text: 'Files to encrypt or send' }), drop, addIn, dirIn,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', id: 'f-encrypt', disabled: F.busy || !F.picked.length, onclick: encryptPicked }, 'Encrypt to a file'),
+        F.link ? h('button', { class: 'btn primary', id: 'f-send', disabled: F.busy || !F.picked.length, onclick: sendPicked }, 'Send to the connected device') : null),
+      F.link ? h('label', { class: 'check', for: 'f-sealed' }, h('input', { type: 'checkbox', id: 'f-sealed' }), 'Keep encrypted on arrival (you choose a passphrase; nothing readable is written on the other device)') : null),
+    h('div', { class: 'card' }, h('h2', { text: 'Send directly to another device' }),
+      F.link ? h('p', { id: 'f-linked', class: 'good', text: 'Connected. Files go straight between the two devices, encrypted on the way, and are stored nowhere in between.' })
+             : h('p', { class: 'muted', text: 'Both devices open this tab on the same network and pair with a code. Files then go straight from one to the other.' }),
+      h('div', { class: 'row' }, F.link ? h('button', { class: 'btn', id: 'f-disconnect', onclick: disconnectFiles }, 'Disconnect') : h('button', { class: 'btn', id: 'f-connect', onclick: connectFiles }, 'Connect to a device'))),
+    h('div', { class: 'card', id: 't-card' }, h('h2', { text: 'Text' }),
+      F.texts.length ? h('div', { class: 'stack', id: 't-received', style: 'gap:.5rem' }, h('h3', { text: 'Received from the other device' }),
+        F.texts.map((t, i) => h('div', { class: 'stack', style: 'gap:.3rem' }, h('textarea', { class: 't-in', readonly: true, rows: Math.min(6, t.text.split('\n').length + 1), 'aria-label': 'Received text', value: t.text }),
+          h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(t.text) }, 'Copy'), h('button', { class: 'btn small', onclick: () => { F.texts.splice(i, 1); renderFiles(); } }, 'Dismiss'), h('span', { class: 'small muted', text: fmtDate(t.at) }))))) : null,
+      F.textOut ? h('div', { class: 'stack', style: 'gap:.3rem' }, h('h3', { text: F.textOut.kind === 'block' ? 'Encrypted block, safe to paste anywhere' : 'Decrypted text' }),
+        h('textarea', { id: 't-out', class: F.textOut.kind === 'block' ? 'mono small' : '', readonly: true, rows: 6, 'aria-label': 'Result', value: F.textOut.text }),
+        h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(F.textOut.text) }, 'Copy'), h('button', { class: 'btn small', id: 't-clear', onclick: () => { F.textOut = null; renderFiles(); } }, 'Clear'))) : null,
+      h('textarea', { id: 't-text', rows: 4, placeholder: 'Type or paste text, or paste an encrypted block to decrypt it', 'aria-label': 'Text to send, encrypt or decrypt', value: F.draft, oninput: e => { F.draft = e.target.value; } }),
+      h('div', { class: 'row' },
+        F.link ? h('button', { class: 'btn primary', id: 't-send', onclick: sendText }, 'Send to the connected device') : null,
+        h('button', { class: 'btn' + (F.link ? '' : ' primary'), id: 't-enc', onclick: encryptText }, 'Encrypt as text'),
+        h('button', { class: 'btn', id: 't-dec', onclick: decryptText }, 'Decrypt a block')),
+      h('p', { class: 'small muted', text: 'Text here is never stored. It is gone when you clear it or close the tab.' })),
+    h('div', { class: 'card' }, h('h2', { text: 'Open an encrypted file' }),
+      h('p', { class: 'muted', text: 'Choose a .vnfiles file made here and enter its passphrase.' }), openIn,
+      h('div', { class: 'row' }, h('button', { class: 'btn', id: 'f-open-btn', disabled: F.busy, onclick: () => openIn.click() }, 'Choose an encrypted file'))));
 }
 
 // ---------- device-to-device sync ----------

@@ -120,19 +120,25 @@ const Arc = (() => {
     if (ih.length < 8 || td.decode(ih.subarray(0, 4)) !== INNER) throw new Error('The file is damaged.');
     const ll = rd32(ih.subarray(4)); if (ll > 64 << 20) throw new Error('The file is damaged.');
     const list = JSON.parse(td.decode(await ir.take(ll))), seen = new Set(), done = [];
-    for (const f of list.files) {
-      let path = safePath(f.p); for (let i = 2; seen.has(path.toLowerCase()); i++) path = safePath(f.p).replace(/(\.[^./]*)?$/, ' (' + i + ')$1');
-      seen.add(path.toLowerCase());
-      const w = await sink.file({ path, size: f.s, mtime: f.m });
-      let left = f.s;
-      while (left > 0) {
-        const piece = await ir.take(Math.min(left, 1 << 18));
-        if (!piece.length) throw new Error('The file is incomplete.');
-        await w.write(piece); left -= piece.length;
+    let w = null;
+    try {
+      for (const f of list.files) {
+        let path = safePath(f.p); for (let i = 2; seen.has(path.toLowerCase()); i++) path = safePath(f.p).replace(/(\.[^./]*)?$/, ' (' + i + ')$1');
+        seen.add(path.toLowerCase());
+        w = await sink.file({ path, size: f.s, mtime: f.m });
+        let left = f.s;
+        while (left > 0) {
+          const piece = await ir.take(Math.min(left, 1 << 18));
+          if (!piece.length) throw new Error('The file is incomplete.');
+          await w.write(piece); left -= piece.length;
+        }
+        await w.close(); w = null; done.push(path);
       }
-      await w.close(); done.push(path);
+      while ((await ir.take(1 << 16)).length) { /* read to the end so the final chunk is checked */ }
+    } catch (e) {
+      if (w && w.abort) { try { await w.abort(); } catch (x) {} }      // never leave a half-written file behind
+      e.extracted = done; throw e;
     }
-    while ((await ir.take(1 << 16)).length) { /* read to the end so the final chunk is checked */ }
     return done;
   }
 
