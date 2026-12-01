@@ -1,0 +1,969 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vault Notes</title>
+<style>
+/* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
+   system fonts only (a private notes app loads nothing from outside). */
+:root{
+  --bg:#edf1f2; --surface:#ffffff; --sunk:#e3e9eb; --ink:#14232a; --muted:#566870; --line:#cfd8dc;
+  --accent:#0d5c70; --accent-ink:#ffffff; --good:#1b7446; --warn:#8f5200; --bad:#b0271f;
+  --body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0e161a; --surface:#162127; --sunk:#101a1f; --ink:#e3ebee; --muted:#93a5ad; --line:#2a3a42;
+    --accent:#62c3d8; --accent-ink:#04252d; --good:#5fcf95; --warn:#e9a94a; --bad:#ff8a80;
+    color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0e161a; --surface:#162127; --sunk:#101a1f; --ink:#e3ebee; --muted:#93a5ad; --line:#2a3a42;
+  --accent:#62c3d8; --accent-ink:#04252d; --good:#5fcf95; --warn:#e9a94a; --bad:#ff8a80;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 var(--body);-webkit-text-size-adjust:100%}
+h1,h2,h3{margin:0;text-wrap:balance;line-height:1.2}
+h1{font-size:1.5rem} h2{font-size:1.15rem} h3{font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+p{margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+input,select,textarea{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:.6rem .7rem;width:100%;min-width:0}
+textarea{resize:vertical}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+label{display:grid;gap:.3rem;font-size:.85rem;color:var(--muted)}
+label>input,label>select{color:var(--ink);font-size:1rem}
+.btn{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:.55rem .9rem;cursor:pointer;white-space:nowrap}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.danger{color:var(--bad);border-color:var(--bad)}
+.btn.small{padding:.3rem .6rem;font-size:.85rem}
+.btn:disabled{opacity:.5;cursor:default}
+.link{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline;cursor:pointer}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}
+.row.end{justify-content:flex-end}
+.stack{display:grid;gap:.9rem}
+.muted{color:var(--muted)} .small{font-size:.85rem}
+.bad{color:var(--bad)} .good{color:var(--good)} .warn{color:var(--warn)}
+.mono{font-family:var(--mono)}
+
+/* centred screens: picker, create, unlock */
+.screen{max-width:34rem;margin:0 auto;padding:1.5rem 1rem 3rem;display:grid;gap:1.2rem}
+.brand{display:flex;align-items:baseline;gap:.6rem;justify-content:space-between}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:1rem;display:grid;gap:.7rem}
+.vault{display:grid;grid-template-columns:1fr auto;gap:.5rem;align-items:center}
+.vault .name{font-weight:600;font-size:1.05rem;overflow-wrap:anywhere}
+.pill{display:inline-block;font-size:.75rem;border:1px solid currentColor;border-radius:99px;padding:.05rem .5rem}
+.notice{border-left:3px solid var(--warn);background:var(--sunk);padding:.6rem .8rem;border-radius:0 8px 8px 0;font-size:.9rem}
+.sk{font:600 1.1rem/1.5 var(--mono);letter-spacing:.04em;background:var(--sunk);border:1px dashed var(--line);border-radius:8px;padding:.8rem;overflow-wrap:anywhere;text-align:center}
+.meter{height:6px;border-radius:3px;background:var(--sunk);overflow:hidden}
+.meter>i{display:block;height:100%;background:var(--bad);width:0;transition:width .15s}
+.check{display:flex;gap:.5rem;align-items:flex-start;color:var(--ink);font-size:.95rem}
+.check input{width:auto;margin-top:.25rem}
+
+/* the unlocked app */
+.app{height:100%;display:grid;grid-template-rows:auto 1fr;min-height:0}
+.top{display:flex;gap:.5rem;align-items:center;padding:.5rem .75rem;background:var(--surface);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.top .vname{font-weight:700;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:45vw}
+.top input[type=search]{flex:1 1 10rem;padding:.45rem .6rem}
+.panes{display:grid;grid-template-columns:13rem 19rem 1fr;min-height:0}
+.nav,.list,.editor{min-height:0;overflow:auto}
+.nav{border-right:1px solid var(--line);padding:.6rem;display:flex;flex-direction:column;gap:.15rem}
+.nav h3{margin:.7rem .4rem .2rem}
+.nav button{all:unset;box-sizing:border-box;display:flex;justify-content:space-between;gap:.5rem;padding:.4rem .5rem;border-radius:6px;cursor:pointer;font-size:.95rem;white-space:nowrap}
+.nav button span:first-child{overflow:hidden;text-overflow:ellipsis}
+.nav button:hover{background:var(--sunk)}
+.nav button[aria-current=true]{background:var(--accent);color:var(--accent-ink)}
+.nav button:focus-visible{outline:2px solid var(--accent)}
+.nav .count{opacity:.7;font-variant-numeric:tabular-nums;font-size:.8rem}
+.list{border-right:1px solid var(--line);background:var(--sunk)}
+.list button.item{all:unset;box-sizing:border-box;display:grid;gap:.15rem;width:100%;padding:.7rem .8rem;border-bottom:1px solid var(--line);cursor:pointer}
+.list button.item:hover,.list button.item[aria-current=true]{background:var(--surface)}
+.list button.item[aria-current=true]{box-shadow:inset 3px 0 0 var(--accent)}
+.list button.item:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.item .t{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .s{color:var(--muted);font-size:.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .m{color:var(--muted);font-size:.75rem;display:flex;gap:.5rem;justify-content:space-between}
+.empty{padding:2rem 1rem;color:var(--muted);text-align:center}
+.editor{background:var(--surface);display:flex;flex-direction:column}
+.ebar{display:flex;gap:.4rem;align-items:center;padding:.5rem .75rem;border-bottom:1px solid var(--line);flex-wrap:wrap;position:sticky;top:0;background:var(--surface);z-index:1}
+.ebar .status{margin-right:auto;font-size:.8rem;color:var(--muted)}
+.ebody{padding:.9rem;display:grid;gap:.8rem;max-width:46rem;width:100%}
+#ed-title{font-size:1.3rem;font-weight:700;border-color:transparent;padding-left:0}
+#ed-title:focus{border-color:var(--line);padding-left:.7rem}
+.meta{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
+#ed-body{min-height:42vh;line-height:1.55}
+.read{min-height:20vh;display:grid;gap:.35rem;align-content:start;overflow-wrap:anywhere}
+.read h2,.read h3{margin-top:.5rem;text-transform:none;letter-spacing:0;color:var(--ink)}
+.read h3{font-size:1.05rem}
+.read .todo{display:flex;gap:.5rem;align-items:flex-start}
+.read .todo input{width:auto;margin-top:.3rem}
+.read .done span{text-decoration:line-through;color:var(--muted)}
+.read .li{padding-left:1rem;text-indent:-.8rem}
+details{border:1px solid var(--line);border-radius:10px;padding:.6rem .8rem}
+details>summary{cursor:pointer;font-weight:600}
+details>.stack{margin-top:.7rem}
+.frow{display:grid;grid-template-columns:1fr 1.4fr auto;gap:.4rem;align-items:center}
+.arow{display:grid;grid-template-columns:1fr auto;gap:.4rem;align-items:center;padding:.3rem 0;border-bottom:1px solid var(--line)}
+.arow .n{overflow-wrap:anywhere}
+.backonly{display:none}
+
+.backdrop{position:fixed;inset:0;background:rgba(5,15,20,.55);display:grid;place-items:center;padding:1rem;z-index:10}
+.modal{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:1.1rem;width:min(34rem,100%);max-height:90%;overflow:auto;display:grid;gap:.9rem}
+.modal img{max-width:100%;border-radius:8px}
+.modal pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--sunk);padding:.7rem;border-radius:8px;margin:0;font:inherit;max-height:40vh;overflow:auto}
+.vlist{display:grid;gap:.3rem;max-height:30vh;overflow:auto}
+.vlist button[aria-current=true]{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.vlist button{text-align:left;white-space:normal}
+#toast{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:.6rem 1rem;border-radius:99px;font-size:.9rem;max-width:calc(100% - 2rem);z-index:20;display:none}
+#toast.on{display:block}
+
+@media (max-width:860px){
+  .panes{grid-template-columns:1fr;grid-template-rows:auto 1fr}
+  .nav{flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid var(--line);padding:.45rem .6rem;gap:.35rem}
+  .nav h3{display:none}
+  .nav button{border:1px solid var(--line);border-radius:99px;padding:.25rem .7rem;flex:none}
+  .list{border-right:0}
+  .app[data-pane=editor] .nav,.app[data-pane=editor] .list{display:none}
+  .app[data-pane=editor] .panes{grid-template-rows:1fr}
+  .app[data-pane=list] .editor{display:none}
+  .backonly{display:inline-block}
+  .frow{grid-template-columns:1fr}
+  .meta{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app" style="height:100%"></div>
+<div id="modal-root"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>
+// Vault Notes crypto core, format v1. Uses only the browser's built-in Web Crypto.
+// Layout: passphrase + Secret Key -> KEK -> wraps random master key (MK)
+//         MK -> wrap key -> wraps a fresh random key per item -> encrypts the item.
+const VN = (() => {
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const C = globalThis.crypto, subtle = C.subtle;
+  const rand = n => C.getRandomValues(new Uint8Array(n));
+  const KDF_ITER = 1000000;
+  const FORMAT = 'vaultnotes-package';
+
+  function concat(...arrs) {
+    const out = new Uint8Array(arrs.reduce((n, a) => n + a.length, 0));
+    let o = 0; for (const a of arrs) { out.set(a, o); o += a.length; }
+    return out;
+  }
+  function b64(u8) {
+    let s = ''; const CH = 0x8000;
+    for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+    return btoa(s);
+  }
+  function unb64(s) {
+    const b = atob(s), u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    return u;
+  }
+  function uuid() {
+    const r = rand(16); r[6] = (r[6] & 0x0f) | 0x40; r[8] = (r[8] & 0x3f) | 0x80;
+    const h = [...r].map(x => x.toString(16).padStart(2, '0')).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+
+  // ---- Secret Key: 128 random bits, shown as Crockford base32 ----
+  const B32 = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  function skEncode(bytes) {
+    let bits = 0n; for (const b of bytes) bits = (bits << 8n) | BigInt(b);
+    bits <<= 2n; // 128 -> 130 bits = 26 chars
+    let s = ''; for (let i = 25; i >= 0; i--) s += B32[Number((bits >> BigInt(i * 5)) & 31n)];
+    return 'V1-' + s.match(/.{1,5}/g).join('-');
+  }
+  function skDecode(str) {
+    let s = String(str || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+    if (s.length === 28 && s.startsWith('V1')) s = s.slice(2);
+    s = s.replace(/O/g, '0').replace(/[IL]/g, '1');
+    if (s.length !== 26) throw new Error('The Secret Key should be 26 characters after "V1".');
+    let bits = 0n;
+    for (const ch of s) {
+      const v = B32.indexOf(ch);
+      if (v < 0) throw new Error('The Secret Key contains a character that is never used: ' + ch);
+      bits = (bits << 5n) | BigInt(v);
+    }
+    if (bits & 3n) throw new Error('The Secret Key has a typo in it.');
+    bits >>= 2n;
+    const out = new Uint8Array(16);
+    for (let i = 15; i >= 0; i--) { out[i] = Number(bits & 255n); bits >>= 8n; }
+    return out;
+  }
+
+  // ---- key derivation ----
+  async function deriveKEK(pass, skBytes, header, vaultId) {
+    if (header.v !== 1 || header.kdf.alg !== 'PBKDF2-SHA512+HKDF') throw new Error('This vault uses a newer format than this app understands.');
+    const pk = await subtle.importKey('raw', enc.encode(pass.normalize('NFKC')), 'PBKDF2', false, ['deriveBits']);
+    const stretched = new Uint8Array(await subtle.deriveBits(
+      { name: 'PBKDF2', hash: 'SHA-512', salt: header.kdf.salt, iterations: header.kdf.iter }, pk, 256));
+    const ikm = concat(stretched, skBytes);
+    const hk = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
+    stretched.fill(0); ikm.fill(0);
+    return subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-512', salt: header.kdf.salt, info: enc.encode('vaultnotes/v1/kek/' + vaultId) },
+      hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function gcmEnc(key, data, aad) {
+    const iv = rand(12);
+    const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, data));
+    return { iv, ct };
+  }
+  async function gcmDec(key, box, aad) {
+    return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv: box.iv, additionalData: enc.encode(aad) }, key, box.ct));
+  }
+  async function sessionFromMK(vaultId, mk) {
+    const hk = await subtle.importKey('raw', mk, 'HKDF', false, ['deriveKey']);
+    const wrapKey = await subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-512', salt: new Uint8Array(32), info: enc.encode('vaultnotes/v1/wrap/' + vaultId) },
+      hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    return { vaultId, mk, wrapKey };
+  }
+  async function makeHeader(vaultId, pass, skBytes, mk, iter) {
+    const header = { v: 1, kdf: { alg: 'PBKDF2-SHA512+HKDF', iter: iter || KDF_ITER, salt: rand(16) } };
+    const kek = await deriveKEK(pass, skBytes, header, vaultId);
+    header.mk = await gcmEnc(kek, mk, 'mk|' + vaultId);
+    return header;
+  }
+
+  // ---- vault lifecycle ----
+  async function createVault(name, pass, opts = {}) {
+    const id = uuid(), skBytes = rand(16), mk = rand(32);
+    const header = await makeHeader(id, pass, skBytes, mk, opts.iter);
+    const vault = { id, name, created: Date.now(), header, sk: skEncode(skBytes), settings: { autoLock: 5 } };
+    return { vault, session: await sessionFromMK(id, mk) };
+  }
+  async function openVault(vault, pass, skString) {
+    const skBytes = skDecode(skString);
+    const kek = await deriveKEK(pass, skBytes, vault.header, vault.id);
+    let mk;
+    try { mk = await gcmDec(kek, vault.header.mk, 'mk|' + vault.id); }
+    catch (e) { throw new Error('That passphrase and Secret Key do not open this vault.'); }
+    return sessionFromMK(vault.id, mk);
+  }
+  async function changePassphrase(vault, session, newPass) {
+    return makeHeader(vault.id, newPass, skDecode(vault.sk), session.mk, vault.header.kdf.iter);
+  }
+  function closeSession(session) { if (session && session.mk) session.mk.fill(0); }
+
+  // ---- items ----
+  const aadFor = (s, id, type) => s.vaultId + '|' + id + '|' + type;
+  async function sealItem(session, id, type, bytes) {
+    const raw = rand(32);
+    const key = await subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+    const aad = aadFor(session, id, type);
+    const wk = await gcmEnc(session.wrapKey, raw, 'key|' + aad);
+    raw.fill(0);
+    const body = await gcmEnc(key, bytes, aad);
+    return { wk, iv: body.iv, ct: body.ct };
+  }
+  async function openItem(session, rec) {
+    const aad = aadFor(session, rec.id, rec.type);
+    const raw = await gcmDec(session.wrapKey, rec.wk, 'key|' + aad);
+    const key = await subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+    raw.fill(0);
+    return gcmDec(key, { iv: rec.iv, ct: rec.ct }, aad);
+  }
+  const sealJSON = (s, id, type, obj) => sealItem(s, id, type, enc.encode(JSON.stringify(obj)));
+  const openJSON = async (s, rec) => JSON.parse(dec.decode(await openItem(s, rec)));
+
+  // ---- PIN quick re-lock (memory only; never written to storage) ----
+  async function pinKey(pin, salt) {
+    const pk = await subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveKey']);
+    return subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 300000 }, pk,
+      { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function pinWrap(session, pin) {
+    const salt = rand(16);
+    return { salt, box: await gcmEnc(await pinKey(pin, salt), session.mk, 'pin|' + session.vaultId), vaultId: session.vaultId };
+  }
+  async function pinUnwrap(wrap, pin) {
+    const mk = await gcmDec(await pinKey(pin, wrap.salt), wrap.box, 'pin|' + wrap.vaultId);
+    return sessionFromMK(wrap.vaultId, mk);
+  }
+
+  // ---- migration package: ciphertext only, never the Secret Key ----
+  const boxOut = b => ({ iv: b64(b.iv), ct: b64(b.ct) });
+  const boxIn = b => ({ iv: unb64(b.iv), ct: unb64(b.ct) });
+  function packVault(vault, items) {
+    const h = vault.header;
+    return {
+      id: vault.id, name: vault.name, created: vault.created,
+      header: { v: h.v, kdf: { alg: h.kdf.alg, iter: h.kdf.iter, salt: b64(h.kdf.salt) }, mk: boxOut(h.mk) },
+      items: items.map(r => ({ id: r.id, type: r.type, ref: r.ref || '', wk: boxOut(r.wk), iv: b64(r.iv), ct: b64(r.ct) })),
+    };
+  }
+  function makePackage(packed) {
+    return JSON.stringify({ format: FORMAT, v: 1, exported: new Date().toISOString(), vaults: packed });
+  }
+  function readPackage(text) {
+    let p;
+    try { p = JSON.parse(text); } catch (e) { throw new Error('That file is not a Vault Notes package.'); }
+    if (!p || p.format !== FORMAT) throw new Error('That file is not a Vault Notes package.');
+    if (p.v !== 1) throw new Error('That package was made by a newer version of the app.');
+    return p.vaults.map(v => ({
+      vault: {
+        id: v.id, name: v.name, created: v.created,
+        header: { v: v.header.v, kdf: { alg: v.header.kdf.alg, iter: v.header.kdf.iter, salt: unb64(v.header.kdf.salt) }, mk: boxIn(v.header.mk) },
+      },
+      items: v.items.map(r => ({ id: r.id, vaultId: v.id, type: r.type, ref: r.ref || '', wk: boxIn(r.wk), iv: unb64(r.iv), ct: unb64(r.ct) })),
+    }));
+  }
+
+  return { KDF_ITER, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, closeSession,
+    sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, packVault, makePackage, readPackage };
+})();
+
+</script>
+<script>
+'use strict';
+const APP_VERSION = '0.1.0';
+const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024;
+const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
+
+// ---------- tiny DOM helpers (user text only ever goes in as text, never markup) ----------
+const $ = s => document.querySelector(s);
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k === 'value') e.value = v;
+    else if (k === 'checked') e.checked = !!v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(String(c))); }
+  return e;
+}
+let toastT;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 4500); }
+const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+const fmtDate = t => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const cleanFolder = s => String(s || '').split('/').map(x => x.trim()).filter(Boolean).join('/');
+const slug = s => (s || 'vault').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vault';
+
+function modal(title, build) {
+  return new Promise(res => {
+    const root = $('#modal-root');
+    const close = v => { root.replaceChildren(); res(v); };
+    const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('h2', { text: title }), build(close));
+    const back = h('div', { class: 'backdrop', onclick: e => { if (e.target === back) close(undefined); } }, box);
+    back.addEventListener('keydown', e => { if (e.key === 'Escape') close(undefined); });
+    root.replaceChildren(back);
+    const f = box.querySelector('input,select,textarea,button'); if (f) f.focus();
+  });
+}
+const confirmBox = (title, msg, ok, danger) => modal(title, close => h('div', { class: 'stack' },
+  h('p', { text: msg }),
+  h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close(false) }, 'Cancel'),
+    h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), onclick: () => close(true) }, ok))));
+
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast((label || 'Copied') + '. The clipboard clears in 30 seconds.');
+    setTimeout(() => { navigator.clipboard.writeText('').catch(() => {}); }, 30000);
+  } catch (e) { toast('Copying is blocked here. Select the text and copy it by hand.'); }
+}
+async function saveFile(filename, blob) {
+  if (window.claude && typeof window.claude.use === 'function') {       // running as a Claude artifact
+    let d = null; try { d = await window.claude.use('downloads'); } catch (e) {}
+    if (!d) { toast('Saving files is not available in this preview.'); return false; }
+    try { await d.save({ filename, data: blob }); return true; }
+    catch (e) {
+      const c = e && e.code;
+      toast(c === 'declined' ? 'Save cancelled.' : c === 'rejected_extension' ? 'This preview can only save common file types. The hosted app saves any file.' : 'The file could not be saved here.');
+      return false;
+    }
+  }
+  try {
+    const url = URL.createObjectURL(blob), a = h('a', { href: url, download: filename });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return true;
+  } catch (e) { toast('The file could not be saved.'); return false; }
+}
+
+// ---------- storage: IndexedDB, or memory when the browser refuses ----------
+const Store = (() => {
+  let db = null, mem = null;
+  const rq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const done = tx => new Promise((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error || new Error('Storage write was aborted')); });
+  async function init() {
+    try {
+      db = await new Promise((res, rej) => {
+        const r = indexedDB.open('vaultnotes', 1);
+        r.onupgradeneeded = () => {
+          const d = r.result; d.createObjectStore('vaults', { keyPath: 'id' });
+          const it = d.createObjectStore('items', { keyPath: 'id' });
+          it.createIndex('vt', ['vaultId', 'type']); it.createIndex('ref', 'ref');
+        };
+        r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); r.onblocked = () => rej(new Error('blocked'));
+      });
+      await rq(db.transaction('vaults').objectStore('vaults').count());
+      return true;
+    } catch (e) { db = null; mem = { vaults: new Map(), items: new Map() }; return false; }
+  }
+  const range = vid => IDBKeyRange.bound([vid, ''], [vid, '￿']);
+  const api = {
+    init,
+    vaults: async () => db ? rq(db.transaction('vaults').objectStore('vaults').getAll()) : [...mem.vaults.values()],
+    putVault: async v => { if (!db) { mem.vaults.set(v.id, v); return; } const tx = db.transaction('vaults', 'readwrite'); tx.objectStore('vaults').put(v); return done(tx); },
+    delVault: async id => {
+      if (!db) { mem.vaults.delete(id); for (const [k, r] of mem.items) if (r.vaultId === id) mem.items.delete(k); return; }
+      const tx = db.transaction(['vaults', 'items'], 'readwrite'); tx.objectStore('vaults').delete(id);
+      const keys = await rq(tx.objectStore('items').index('vt').getAllKeys(range(id)));
+      for (const k of keys) tx.objectStore('items').delete(k);
+      return done(tx);
+    },
+    items: async (vid, type) => db ? rq(db.transaction('items').objectStore('items').index('vt').getAll([vid, type])) : [...mem.items.values()].filter(r => r.vaultId === vid && r.type === type),
+    allItems: async vid => db ? rq(db.transaction('items').objectStore('items').index('vt').getAll(range(vid))) : [...mem.items.values()].filter(r => r.vaultId === vid),
+    byRef: async ref => db ? rq(db.transaction('items').objectStore('items').index('ref').getAll(ref)) : [...mem.items.values()].filter(r => r.ref === ref),
+    get: async id => db ? rq(db.transaction('items').objectStore('items').get(id)) : mem.items.get(id),
+    putMany: async recs => { if (!db) { for (const r of recs) mem.items.set(r.id, r); return; } const tx = db.transaction('items', 'readwrite'); for (const r of recs) tx.objectStore('items').put(r); return done(tx); },
+    delMany: async ids => { if (!db) { for (const i of ids) mem.items.delete(i); return; } const tx = db.transaction('items', 'readwrite'); for (const i of ids) tx.objectStore('items').delete(i); return done(tx); },
+  };
+  api.put = r => api.putMany([r]);
+  return api;
+})();
+
+// ---------- state ----------
+const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null };
+const E = { note: null, savedKey: null, savedJSON: null, isNew: false, timer: null, chain: Promise.resolve(), mode: 'edit' };
+const contentKey = n => JSON.stringify({ ...n, updated: 0 });
+
+function strength(p) {
+  const low = p.toLowerCase();
+  if (p.length < 10) return { bits: 0, label: 'Too short. Use at least 10 characters; four or more random words is better.', ok: false };
+  if (COMMON.some(c => low.includes(c))) return { bits: 10, label: 'Contains a very common password.', ok: false };
+  let pool = 0; if (/[a-z]/.test(p)) pool += 26; if (/[A-Z]/.test(p)) pool += 26; if (/\d/.test(p)) pool += 10; if (/[^A-Za-z0-9]/.test(p)) pool += 32;
+  let bits = Math.min(p.length, new Set(p).size * 2) * Math.log2(pool || 2);
+  const words = p.trim().split(/[\s\-_.]+/).filter(w => w.length >= 3);
+  if (words.length >= 2 && /^[A-Za-z\s\-_.]+$/.test(p)) bits = Math.min(bits, words.length * 12.9);
+  if (bits < 40) return { bits, label: 'Too easy to guess. Add more words or characters.', ok: false };
+  if (bits < 65) return { bits, label: 'Fair. Six random words would make it strong.', ok: true };
+  if (bits < 90) return { bits, label: 'Good.', ok: true };
+  return { bits, label: 'Strong.', ok: true };
+}
+function recoverySheet(v) {
+  return ['VAULT NOTES RECOVERY SHEET', '==========================', '', 'Vault name:  ' + v.name, 'Created:     ' + new Date(v.created).toDateString(), '',
+    'Secret Key:  ' + v.sk, '', 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
+    'TO OPEN THIS VAULT ON A NEW DEVICE', '1. Open the Vault Notes app (a single HTML file) in any modern browser.',
+    '2. Choose "Import package" and pick the backup file for this vault.', '3. Enter the Secret Key above and the passphrase.', '',
+    'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
+    'Technical: format v1, AES-256-GCM, key from PBKDF2-HMAC-SHA-512 (' + v.header.kdf.iter.toLocaleString('en') + ' rounds) + HKDF with the Secret Key.'].join('\n');
+}
+
+// ---------- vault data operations ----------
+async function persistNote(n) {
+  await Store.put({ id: n.id, vaultId: S.vault.id, type: 'note', ref: '', ...(await VN.sealJSON(S.session, n.id, 'note', n)) });
+}
+async function loadVersions(noteId) {
+  const out = [];
+  for (const r of (await Store.byRef(noteId)).filter(r => r.type === 'ver')) {
+    try { const v = await VN.openJSON(S.session, r); out.push({ id: r.id, at: v.at, note: v.note }); } catch (e) {}
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
+async function gcBlobs(noteId, vers) {
+  vers = vers || await loadVersions(noteId);
+  const keep = new Set(); const cur = S.notes.get(noteId);
+  for (const a of (cur ? cur.atts : [])) keep.add(a.id);
+  for (const v of vers) for (const a of (v.note.atts || [])) keep.add(a.id);
+  const dead = (await Store.byRef(noteId)).filter(r => r.type === 'blob' && !keep.has(r.id)).map(r => r.id);
+  if (dead.length) await Store.delMany(dead);
+}
+async function snapshot(noteId, obj) {
+  const id = VN.uuid();
+  await Store.put({ id, vaultId: S.vault.id, type: 'ver', ref: noteId, ...(await VN.sealJSON(S.session, id, 'ver', { at: Date.now(), note: obj })) });
+  const vers = await loadVersions(noteId);
+  if (vers.length > MAX_VERSIONS) { await Store.delMany(vers.slice(MAX_VERSIONS).map(v => v.id)); await gcBlobs(noteId, vers.slice(0, MAX_VERSIONS)); }
+}
+async function purgeNote(id) {
+  await Store.delMany([id, ...(await Store.byRef(id)).map(r => r.id)]);
+  S.notes.delete(id); S.lastSnap.delete(id);
+}
+async function loadNotes() {
+  S.notes.clear(); let broken = 0;
+  for (const r of await Store.items(S.vault.id, 'note')) {
+    try { const n = await VN.openJSON(S.session, r); S.notes.set(n.id, n); } catch (e) { broken++; }
+  }
+  const cutoff = Date.now() - TRASH_DAYS * 864e5;
+  for (const n of [...S.notes.values()]) if (n.trashedAt && n.trashedAt < cutoff) await purgeNote(n.id);
+  if (broken) toast(broken + ' item(s) could not be decrypted and were left untouched.');
+}
+async function doSave() {
+  const n = E.note; if (!n || !S.session) return;
+  if (contentKey(n) === E.savedKey) return;
+  if (!E.isNew && Date.now() - (S.lastSnap.get(n.id) || 0) > SNAP_MS) { await snapshot(n.id, JSON.parse(E.savedJSON)); S.lastSnap.set(n.id, Date.now()); }
+  n.updated = Date.now();
+  const copy = structuredClone(n);
+  await persistNote(copy);
+  E.isNew = false; E.savedKey = contentKey(copy); E.savedJSON = JSON.stringify(copy); S.notes.set(copy.id, copy);
+  setStatus(contentKey(n) === E.savedKey ? 'Saved and encrypted' : 'Editing…'); renderNav(); renderList();
+}
+function saveCurrent() {
+  clearTimeout(E.timer);
+  E.chain = E.chain.then(doSave).catch(err => { setStatus('Not saved'); toast('Could not save: ' + (err && err.message || 'storage error') + '. Your text is still on screen.'); });
+  return E.chain;
+}
+function touch() { S.lastActive = Date.now(); setStatus('Editing…'); clearTimeout(E.timer); E.timer = setTimeout(saveCurrent, 1200); }
+function setStatus(t) { const s = $('#ed-status'); if (s) s.textContent = t; }
+
+async function enterVault(vault, session) {
+  S.vault = vault; S.session = session; S.filter = { kind: 'all' }; S.q = ''; S.pane = 'list'; S.lastActive = Date.now();
+  E.note = null; E.savedKey = null; E.isNew = false;
+  await loadNotes(); S.view = 'app'; render();
+}
+async function lock(opts = {}) {
+  if (S.session) await saveCurrent();
+  $('#modal-root').replaceChildren();
+  VN.closeSession(S.session); S.session = null; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
+  const pinOK = S.pin && S.vault && S.pin.vaultId === S.vault.id && S.pin.until > Date.now() && !opts.full;
+  if (!pinOK) { S.pin = null; S.vault = null; }
+  S.view = pinOK ? 'pin' : 'picker'; render();
+  if (opts.reason) toast(opts.reason);
+}
+async function exportVaults(vaults) {
+  const packed = [];
+  for (const v of vaults) packed.push(VN.packVault(v, await Store.allItems(v.id)));
+  const name = (vaults.length === 1 ? 'vault-notes-' + slug(vaults[0].name) : 'vault-notes-all') + '-' + new Date().toISOString().slice(0, 10) + '.json';
+  const ok = await saveFile(name, new Blob([VN.makePackage(packed)], { type: 'application/json' }));
+  if (ok) { for (const v of vaults) { v.settings = { ...v.settings, lastExport: Date.now() }; await Store.putVault(v); } toast('Package saved. It holds encrypted data only; the Secret Key is not inside.'); }
+  return ok;
+}
+async function importPackage(file) {
+  let list;
+  try { list = VN.readPackage(await file.text()); } catch (e) { toast(e.message); return; }
+  let added = 0;
+  for (const { vault, items } of list) {
+    const existing = S.vaults.find(v => v.id === vault.id);
+    if (!existing) { await Store.putVault({ ...vault, sk: null, settings: { autoLock: 5 } }); await Store.putMany(items); added++; continue; }
+    const choice = await modal('"' + existing.name + '" is already on this device', close => h('div', { class: 'stack' },
+      h('p', { text: 'Merge adds the package\'s notes and overwrites any that exist in both. Replace discards what is on this device for this vault.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close('skip') }, 'Skip'),
+        h('button', { class: 'btn danger', onclick: () => close('replace') }, 'Replace'), h('button', { class: 'btn primary', onclick: () => close('merge') }, 'Merge'))));
+    if (choice === 'merge') { await Store.putMany(items); added++; }
+    else if (choice === 'replace') { await Store.delVault(vault.id); await Store.putVault({ ...vault, sk: existing.sk, settings: existing.settings }); await Store.putMany(items); added++; }
+  }
+  S.vaults = await Store.vaults(); render();
+  toast(added ? added + ' vault(s) imported. Open one with its Secret Key and passphrase.' : 'Nothing was imported.');
+}
+
+// ---------- screens ----------
+function render() {
+  const app = $('#app');
+  const views = { picker: viewPicker, create: viewCreate, recovery: viewRecovery, unlock: viewUnlock, pin: viewPin, app: viewApp };
+  app.replaceChildren(views[S.view]());
+  if (S.view === 'app') { renderNav(); renderList(); renderEditor(); }
+}
+function busy(btn, label, fn) {
+  return async e => {
+    if (e) e.preventDefault();
+    const old = btn.textContent; btn.disabled = true; btn.textContent = label;
+    try { await fn(); } catch (err) { toast(err && err.message || 'Something went wrong.'); }
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = old; }
+  };
+}
+function viewPicker() {
+  const fileIn = h('input', { type: 'file', id: 'import-file', accept: '.json,application/json', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) importPackage(f); } });
+  const cards = S.vaults.sort((a, b) => a.created - b.created).map(v => {
+    const le = v.settings && v.settings.lastExport;
+    const days = le ? Math.floor((Date.now() - le) / 864e5) : null;
+    return h('div', { class: 'card vault' },
+      h('div', { class: 'stack', style: 'gap:.25rem' },
+        h('div', { class: 'name', text: v.name }),
+        h('div', { class: 'small muted' }, v.sk ? 'Secret Key saved on this device' : 'Needs its Secret Key on first open'),
+        h('div', { class: 'small ' + (days === null || days > 14 ? 'warn' : 'muted') }, days === null ? 'No backup package saved yet' : days === 0 ? 'Backed up today' : 'Last backup ' + days + ' day' + (days === 1 ? '' : 's') + ' ago')),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', onclick: () => exportVaults([v]) }, 'Export'),
+        h('button', { class: 'btn primary', 'data-open': v.id, onclick: () => { S.vault = v; S.view = (S.pin && S.pin.vaultId === v.id && S.pin.until > Date.now()) ? 'pin' : 'unlock'; render(); } }, 'Open')));
+  });
+  return h('main', { class: 'screen' },
+    h('div', { class: 'brand' }, h('h1', { text: 'Vault Notes' }), h('span', { class: 'small muted mono', text: 'v' + APP_VERSION })),
+    h('p', { class: 'muted', text: 'Notes and files are encrypted on this device before they are stored. Nothing is sent anywhere.' }),
+    !S.durable && h('div', { class: 'notice', text: 'This browser is not letting the app store data, so anything you create here disappears when the page closes. Export a package before you leave.' }),
+    cards.length ? cards : h('div', { class: 'card' }, h('h2', { text: 'No vaults on this device yet' }),
+      h('p', { class: 'muted', text: 'A vault is a locked container with its own passphrase and Secret Key. Most people start with one for everyday notes.' })),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn primary', id: 'new-vault', onclick: () => { S.view = 'create'; render(); } }, 'Create a vault'),
+      h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Import package'),
+      S.vaults.length > 1 && h('button', { class: 'btn', onclick: () => exportVaults(S.vaults) }, 'Export all vaults')),
+    fileIn,
+    h('p', { class: 'small muted', text: 'A browser can clear stored data. Save a backup package regularly and keep each vault\'s recovery sheet somewhere safe.' }));
+}
+function viewCreate() {
+  const name = h('input', { id: 'cv-name', maxlength: 60, placeholder: 'Personal', autocomplete: 'off' });
+  const p1 = h('input', { id: 'cv-pass', type: 'password', autocomplete: 'new-password' });
+  const p2 = h('input', { id: 'cv-pass2', type: 'password', autocomplete: 'new-password' });
+  const bar = h('i'), hint = h('div', { class: 'small muted', text: 'Six or more random words works well.' });
+  const btn = h('button', { class: 'btn primary', type: 'submit', id: 'cv-go' }, 'Create vault');
+  p1.addEventListener('input', () => { const s = strength(p1.value); bar.style.width = Math.min(100, s.bits) + '%'; bar.style.background = !s.ok ? 'var(--bad)' : s.bits < 65 ? 'var(--warn)' : 'var(--good)'; hint.textContent = s.label; });
+  const form = h('form', { class: 'card' },
+    h('label', {}, 'Vault name (visible before unlocking)', name),
+    h('label', {}, 'Passphrase', p1), h('div', { class: 'meter' }, bar), hint,
+    h('label', {}, 'Passphrase again', p2),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.view = 'picker'; render(); } }, 'Cancel'), btn));
+  form.addEventListener('submit', busy(btn, 'Creating…', async () => {
+    const nm = name.value.trim() || 'Personal';
+    if (!strength(p1.value).ok) throw new Error('Choose a stronger passphrase first.');
+    if (p1.value !== p2.value) throw new Error('The two passphrases do not match.');
+    const { vault, session } = await VN.createVault(nm, p1.value);
+    await Store.putVault(vault); S.vaults = await Store.vaults();
+    try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
+    S.vault = vault; S.session = session; S.view = 'recovery'; render();
+  }));
+  return h('main', { class: 'screen' }, h('h1', { text: 'Create a vault' }),
+    h('p', { class: 'muted', text: 'You will need this passphrase every time. It cannot be reset, so pick one you can remember or write down.' }), form);
+}
+function viewRecovery() {
+  const v = S.vault;
+  const go = h('button', { class: 'btn primary', id: 'rc-go', disabled: true, onclick: () => enterVault(v, S.session) }, 'Open my vault');
+  const chk = h('input', { type: 'checkbox', id: 'rc-chk', onchange: e => { go.disabled = !e.target.checked; } });
+  return h('main', { class: 'screen' }, h('h1', { text: 'Save your Secret Key' }),
+    h('p', { class: 'muted', text: 'This key was just generated on this device. Together with your passphrase it unlocks "' + v.name + '". You will need it to open the vault on any other device or to restore a backup.' }),
+    h('div', { class: 'card' }, h('div', { class: 'sk', id: 'rc-sk', text: v.sk }),
+      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => copyText(v.sk, 'Secret Key copied') }, 'Copy key'),
+        h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'))),
+    h('div', { class: 'notice', text: 'If you lose this key and this device, the vault cannot be recovered by anyone. Print the sheet or store it in a second safe place.' }),
+    h('label', { class: 'check', for: 'rc-chk' }, chk, 'I have saved my Secret Key somewhere other than this device.'),
+    h('div', { class: 'row end' }, go));
+}
+function viewUnlock() {
+  const v = S.vault;
+  const pass = h('input', { id: 'ul-pass', type: 'password', autocomplete: 'current-password' });
+  const sk = !v.sk && h('input', { id: 'ul-sk', class: 'mono', placeholder: 'V1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
+  const btn = h('button', { class: 'btn primary', type: 'submit', id: 'ul-go' }, 'Unlock');
+  const form = h('form', { class: 'card' },
+    sk && h('label', {}, 'Secret Key (needed once on this device)', sk),
+    h('label', {}, 'Passphrase', pass),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.vault = null; S.view = 'picker'; render(); } }, 'Back'), btn));
+  form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
+    const session = await VN.openVault(v, pass.value, v.sk || sk.value);
+    if (!v.sk) { v.sk = VN.skEncode(VN.skDecode(sk.value)); await Store.putVault(v); }
+    await enterVault(v, session);
+  }));
+  setTimeout(() => (sk || pass).focus(), 0);
+  return h('main', { class: 'screen' }, h('h1', { text: 'Unlock "' + v.name + '"' }), form);
+}
+function viewPin() {
+  const v = S.vault;
+  const pin = h('input', { id: 'pin-in', type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 12 });
+  const btn = h('button', { class: 'btn primary', type: 'submit', id: 'pin-go' }, 'Unlock');
+  const form = h('form', { class: 'card' }, h('label', {}, 'PIN', pin),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.pin = null; S.view = 'unlock'; render(); } }, 'Use passphrase instead'), btn));
+  form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
+    let session;
+    try { session = await VN.pinUnwrap(S.pin.wrap, pin.value); }
+    catch (e) {
+      S.pin.tries++;
+      if (S.pin.tries >= 3) { S.pin = null; S.view = 'unlock'; render(); throw new Error('Too many wrong PINs. Enter the passphrase.'); }
+      pin.value = ''; throw new Error('Wrong PIN. ' + (3 - S.pin.tries) + ' attempt(s) left.');
+    }
+    S.pin.tries = 0; await enterVault(v, session);
+  }));
+  setTimeout(() => pin.focus(), 0);
+  return h('main', { class: 'screen' }, h('h1', { text: '"' + v.name + '" is quick-locked' }),
+    h('p', { class: 'muted', text: 'Enter the PIN you set for this session. Closing the page ends the session and the passphrase is needed again.' }), form);
+}
+function viewApp() {
+  return h('div', { class: 'app', id: 'shell', 'data-pane': S.pane },
+    h('header', { class: 'top' },
+      h('span', { class: 'vname', text: S.vault.name }),
+      h('input', { type: 'search', id: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', value: S.q, oninput: e => { S.q = e.target.value; renderList(); } }),
+      h('button', { class: 'btn primary', id: 'new-note', onclick: newNote }, 'New note'),
+      h('button', { class: 'btn', id: 'settings', onclick: openSettings }, 'Settings'),
+      h('button', { class: 'btn', id: 'lock', onclick: () => lock() }, 'Lock')),
+    h('div', { class: 'panes' }, h('nav', { class: 'nav', id: 'nav', 'aria-label': 'Folders and tags' }), h('div', { class: 'list', id: 'list' }), h('section', { class: 'editor', id: 'editor' })));
+}
+const live = () => [...S.notes.values()].filter(n => !n.trashedAt);
+function visibleNotes() {
+  const f = S.filter, q = S.q.trim().toLowerCase();
+  let ns = f.kind === 'trash' ? [...S.notes.values()].filter(n => n.trashedAt) : live();
+  if (f.kind === 'folder') ns = ns.filter(n => n.folder === f.value || n.folder.startsWith(f.value + '/'));
+  if (f.kind === 'tag') ns = ns.filter(n => n.tags.includes(f.value));
+  if (q) ns = ns.filter(n => [n.title, n.body, n.folder, n.tags.join(' '), n.fields.map(x => x.label).join(' '), n.atts.map(a => a.name).join(' ')].join('\n').toLowerCase().includes(q));
+  return ns.sort((a, b) => b.updated - a.updated);
+}
+function renderNav() {
+  const nav = $('#nav'); if (!nav) return;
+  const ns = live(), folders = new Map(), tags = new Map();
+  for (const n of ns) {
+    if (n.folder) { const parts = n.folder.split('/'); for (let i = 1; i <= parts.length; i++) { const p = parts.slice(0, i).join('/'); folders.set(p, (folders.get(p) || 0) + 1); } }
+    for (const t of n.tags) tags.set(t, (tags.get(t) || 0) + 1);
+  }
+  const btn = (label, count, f, indent) => h('button', { 'aria-current': String(S.filter.kind === f.kind && S.filter.value === f.value), style: indent ? 'padding-left:' + (0.5 + indent * 0.8) + 'rem' : null,
+    onclick: () => { S.filter = f; renderNav(); renderList(); } }, h('span', { text: label }), h('span', { class: 'count', text: count }));
+  const trash = [...S.notes.values()].filter(n => n.trashedAt).length;
+  nav.replaceChildren(
+    btn('All notes', ns.length, { kind: 'all' }),
+    folders.size ? h('h3', { text: 'Folders' }) : null,
+    [...folders.keys()].sort().map(p => btn(matchMedia('(max-width:860px)').matches ? p : p.split('/').pop(), folders.get(p), { kind: 'folder', value: p }, p.split('/').length - 1)),
+    tags.size ? h('h3', { text: 'Tags' }) : null,
+    [...tags.keys()].sort().map(t => btn('#' + t, tags.get(t), { kind: 'tag', value: t })),
+    h('h3', { text: 'Bin' }), btn('Trash', trash, { kind: 'trash' }));
+}
+function renderList() {
+  const list = $('#list'); if (!list) return;
+  const ns = visibleNotes();
+  if (!ns.length) {
+    list.replaceChildren(h('div', { class: 'empty' }, S.q ? 'No notes match that search.' : S.filter.kind === 'trash' ? 'Trash is empty. Deleted notes stay here for ' + TRASH_DAYS + ' days.' : S.notes.size ? 'No notes here yet.' : 'This vault is empty. Choose "New note" to write your first one.'));
+    return;
+  }
+  list.replaceChildren(...ns.map(n => h('button', { class: 'item', 'data-id': n.id, 'aria-current': String(!!E.note && E.note.id === n.id), onclick: () => openNote(n.id) },
+    h('span', { class: 't', text: n.title || 'Untitled' }),
+    h('span', { class: 's', text: n.body.split('\n').find(l => l.trim()) || (n.fields.length ? n.fields.length + ' sensitive field(s)' : 'No text') }),
+    h('span', { class: 'm' }, h('span', { text: [n.folder, n.tags.map(t => '#' + t).join(' '), n.atts.length ? n.atts.length + ' file' + (n.atts.length > 1 ? 's' : '') : ''].filter(Boolean).join(' · ') }), h('span', { text: fmtDate(n.updated) })))));
+}
+async function openNote(id) {
+  await saveCurrent();
+  const n = structuredClone(S.notes.get(id)); if (!n) return;
+  E.note = n; E.savedKey = contentKey(n); E.savedJSON = JSON.stringify(n); E.isNew = false; E.mode = 'edit';
+  S.pane = 'editor'; $('#shell').dataset.pane = 'editor'; renderEditor(); renderList();
+}
+async function newNote() {
+  await saveCurrent();
+  const now = Date.now();
+  const n = { id: VN.uuid(), title: '', body: '', folder: S.filter.kind === 'folder' ? S.filter.value : '', tags: S.filter.kind === 'tag' ? [S.filter.value] : [], fields: [], atts: [], created: now, updated: now, trashedAt: null };
+  if (S.filter.kind === 'trash') { S.filter = { kind: 'all' }; renderNav(); }
+  E.note = n; E.savedKey = contentKey(n); E.savedJSON = null; E.isNew = true; E.mode = 'edit';
+  S.pane = 'editor'; $('#shell').dataset.pane = 'editor'; renderEditor(); renderList();
+  const t = $('#ed-title'); if (t) t.focus();
+}
+async function closeEditor() { await saveCurrent(); E.note = null; S.pane = 'list'; $('#shell').dataset.pane = 'list'; renderEditor(); renderNav(); renderList(); }
+
+function renderRead(n) {
+  const out = h('div', { class: 'read', id: 'ed-read' });
+  const lines = n.body.split('\n');
+  lines.forEach((line, i) => {
+    let m;
+    if ((m = line.match(/^\s*[-*] \[( |x|X)\] (.*)$/))) {
+      const on = m[1] !== ' ';
+      out.append(h('label', { class: 'todo' + (on ? ' done' : ''), for: 'todo-' + i }, h('input', { type: 'checkbox', id: 'todo-' + i, checked: on, onchange: () => {
+        lines[i] = line.replace(/\[( |x|X)\]/, on ? '[ ]' : '[x]'); n.body = lines.join('\n'); touch(); $('#ed-read').replaceWith(renderRead(n));
+      } }), h('span', { text: m[2] })));
+    } else if ((m = line.match(/^(#{1,3}) (.*)$/))) out.append(h(m[1].length === 1 ? 'h2' : 'h3', { text: m[2] }));
+    else if ((m = line.match(/^\s*[-*] (.*)$/))) out.append(h('div', { class: 'li', text: '• ' + m[1] }));
+    else if (line.trim()) out.append(h('p', { text: line }));
+    else out.append(h('div', { style: 'height:.4rem' }));
+  });
+  if (!n.body.trim()) out.append(h('p', { class: 'muted', text: 'No text yet. Switch to Edit to write. Lines starting with "- [ ]" become tick boxes.' }));
+  return out;
+}
+function renderFields(n) {
+  const box = h('div', { class: 'stack', id: 'ed-fields' });
+  n.fields.forEach((f, i) => {
+    const val = h('input', { id: 'fv-' + i, type: 'password', class: 'mono', value: f.value, placeholder: 'Value', autocomplete: 'off', 'aria-label': 'Value', oninput: e => { f.value = e.target.value; touch(); } });
+    box.append(h('div', { class: 'frow' },
+      h('input', { id: 'fl-' + i, value: f.label, placeholder: 'Label, e.g. Bank PIN', 'aria-label': 'Label', autocomplete: 'off', oninput: e => { f.label = e.target.value; touch(); } }), val,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn small', onclick: e => { const show = val.type === 'password'; val.type = show ? 'text' : 'password'; e.target.textContent = show ? 'Hide' : 'Show'; } }, 'Show'),
+        h('button', { class: 'btn small', onclick: () => copyText(f.value) }, 'Copy'),
+        h('button', { class: 'btn small danger', onclick: () => { n.fields.splice(i, 1); touch(); $('#ed-fields').replaceWith(renderFields(n)); } }, 'Remove'))));
+  });
+  box.append(h('div', {}, h('button', { class: 'btn small', id: 'add-field', onclick: () => { n.fields.push({ label: '', value: '' }); touch(); $('#ed-fields').replaceWith(renderFields(n)); const l = $('#fl-' + (n.fields.length - 1)); if (l) l.focus(); } }, 'Add a field')));
+  return box;
+}
+async function openAttachment(a) {
+  try {
+    const rec = await Store.get(a.id); if (!rec) throw new Error('The file is missing from storage.');
+    const blob = new Blob([await VN.openItem(S.session, rec)], { type: a.mime });
+    const isImg = /^image\/(png|jpeg|gif|webp|avif)$/.test(a.mime);
+    const url = isImg ? URL.createObjectURL(blob) : null;
+    await modal(a.name, close => h('div', { class: 'stack' },
+      isImg ? h('img', { src: url, alt: a.name }) : h('p', { class: 'muted', text: fmtSize(a.size) + ' · ' + a.mime + '. Save it to open it in another app. The saved copy is not encrypted.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close'), h('button', { class: 'btn primary', onclick: () => saveFile(a.name, blob) }, 'Save a copy'))));
+    if (url) URL.revokeObjectURL(url);
+  } catch (e) { toast(e.message || 'Could not open the file.'); }
+}
+function renderAtts(n) {
+  const box = h('div', { class: 'stack', id: 'ed-atts', style: 'gap:.3rem' });
+  for (const a of n.atts) box.append(h('div', { class: 'arow' },
+    h('div', {}, h('div', { class: 'n', text: a.name }), h('div', { class: 'small muted', text: fmtSize(a.size) })),
+    h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => openAttachment(a) }, 'Open'),
+      h('button', { class: 'btn small danger', onclick: async () => { n.atts = n.atts.filter(x => x.id !== a.id); await saveCurrent(); await gcBlobs(n.id); $('#ed-atts').replaceWith(renderAtts(n)); } }, 'Remove'))));
+  const input = h('input', { type: 'file', id: 'att-file', multiple: true, hidden: true, onchange: async e => {
+    const files = [...e.target.files]; e.target.value = '';
+    for (const f of files) {
+      if (f.size > MAX_FILE) { toast(f.name + ' is over ' + fmtSize(MAX_FILE) + ' and was skipped.'); continue; }
+      try {
+        setStatus('Encrypting ' + f.name + '…');
+        const id = VN.uuid(), bytes = new Uint8Array(await f.arrayBuffer());
+        await Store.put({ id, vaultId: S.vault.id, type: 'blob', ref: n.id, ...(await VN.sealItem(S.session, id, 'blob', bytes)) });
+        n.atts.push({ id, name: f.name, mime: f.type || 'application/octet-stream', size: f.size });
+      } catch (err) { toast('Could not store ' + f.name + '. The device may be out of space.'); }
+    }
+    await saveCurrent(); if ($('#ed-atts')) $('#ed-atts').replaceWith(renderAtts(n));
+  } });
+  box.append(h('div', { style: 'margin-top:.4rem' }, h('button', { class: 'btn small', onclick: () => input.click() }, 'Add files or photos'), input));
+  return box;
+}
+function renderEditor() {
+  const ed = $('#editor'); if (!ed) return;
+  const n = E.note;
+  if (!n) { ed.replaceChildren(h('div', { class: 'empty' }, 'Select a note, or choose "New note".')); return; }
+  const back = h('button', { class: 'btn small backonly', id: 'ed-back', onclick: closeEditor }, '← Notes');
+  const bar = h('div', { class: 'ebar' }, back, h('span', { class: 'status', id: 'ed-status', text: E.isNew ? 'New note' : 'Saved and encrypted' }));
+  if (n.trashedAt) bar.append(
+    h('button', { class: 'btn small', id: 'ed-restore', onclick: async () => { n.trashedAt = null; await saveCurrent(); S.filter = { kind: 'all' }; renderNav(); renderList(); renderEditor(); toast('Note restored.'); } }, 'Restore'),
+    h('button', { class: 'btn small danger', id: 'ed-purge', onclick: async () => {
+      if (!await confirmBox('Delete permanently?', 'This removes the note, its files and all of its history from this device. It cannot be undone.', 'Delete permanently', true)) return;
+      E.note = null; await purgeNote(n.id); S.pane = 'list'; $('#shell').dataset.pane = 'list'; renderNav(); renderList(); renderEditor();
+    } }, 'Delete permanently'));
+  else bar.append(
+    h('button', { class: 'btn small', id: 'ed-mode', onclick: async () => { E.mode = E.mode === 'edit' ? 'read' : 'edit'; renderEditor(); } }, E.mode === 'edit' ? 'Read' : 'Edit'),
+    h('button', { class: 'btn small', id: 'ed-history', onclick: () => openHistory(n) }, 'History'),
+    h('button', { class: 'btn small', id: 'ed-trash', onclick: async () => {
+      if (E.isNew && contentKey(n) === E.savedKey) { E.note = null; }
+      else { n.trashedAt = Date.now(); await saveCurrent(); E.note = null; toast('Moved to Trash. It stays there for ' + TRASH_DAYS + ' days.'); }
+      S.pane = 'list'; $('#shell').dataset.pane = 'list'; renderNav(); renderList(); renderEditor();
+    } }, 'Move to Trash'));
+  const folders = [...new Set(live().map(x => x.folder).filter(Boolean))].sort();
+  const body = E.mode === 'read' && !n.trashedAt ? renderRead(n)
+    : h('textarea', { id: 'ed-body', placeholder: 'Write here. "- [ ] item" makes a tick box, "# Title" a heading.', 'aria-label': 'Note text', value: n.body, oninput: e => { n.body = e.target.value; touch(); } });
+  ed.replaceChildren(bar, h('div', { class: 'ebody' },
+    h('input', { id: 'ed-title', placeholder: 'Title', 'aria-label': 'Title', value: n.title, autocomplete: 'off', oninput: e => { n.title = e.target.value; touch(); } }),
+    h('div', { class: 'meta' },
+      h('label', {}, 'Folder (use / for subfolders)', h('input', { id: 'ed-folder', list: 'folder-list', value: n.folder, placeholder: 'e.g. Home/Bills', autocomplete: 'off', oninput: e => { n.folder = cleanFolder(e.target.value); touch(); } })),
+      h('label', {}, 'Tags (comma separated)', h('input', { id: 'ed-tags', value: n.tags.join(', '), placeholder: 'e.g. tax, 2026', autocomplete: 'off', oninput: e => { n.tags = [...new Set(e.target.value.split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean))]; touch(); } }))),
+    h('datalist', { id: 'folder-list' }, folders.map(f => h('option', { value: f }))),
+    body,
+    h('details', { open: n.fields.length > 0 }, h('summary', { text: 'Sensitive fields (' + n.fields.length + ')' }), renderFields(n)),
+    h('details', { open: n.atts.length > 0 }, h('summary', { text: 'Files and photos (' + n.atts.length + ')' }), renderAtts(n)),
+    h('p', { class: 'small muted', text: 'Created ' + fmtDate(n.created) + (E.isNew ? '' : ' · last changed ' + fmtDate(n.updated)) })));
+}
+async function openHistory(n) {
+  await saveCurrent();
+  const vers = await loadVersions(n.id);
+  const picked = await modal('History of "' + (n.title || 'Untitled') + '"', close => {
+    if (!vers.length) return h('div', { class: 'stack' }, h('p', { class: 'muted', text: 'No earlier versions yet. The app keeps the previous version each time you come back and change a note, up to ' + MAX_VERSIONS + ' versions.' }), h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close')));
+    let sel = vers[0];
+    const pre = h('pre'), list = h('div', { class: 'vlist' });
+    const restore = h('button', { class: 'btn primary', id: 'hist-restore', onclick: () => close(sel) }, 'Restore this version');
+    const show = () => {
+      pre.textContent = (sel.note.title || 'Untitled') + '\n\n' + (sel.note.body || '(no text)') + (sel.note.fields.length ? '\n\n' + sel.note.fields.length + ' sensitive field(s)' : '') + (sel.note.atts.length ? '\n' + sel.note.atts.length + ' file(s): ' + sel.note.atts.map(a => a.name).join(', ') : '');
+      list.replaceChildren(...vers.map(v => h('button', { class: 'btn small', 'aria-current': String(v === sel), onclick: () => { sel = v; show(); } }, 'Saved state replaced on ' + fmtDate(v.at))));
+    };
+    show();
+    return h('div', { class: 'stack' }, list, pre, h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close'), restore));
+  });
+  if (!picked) return;
+  await snapshot(n.id, JSON.parse(E.savedJSON)); S.lastSnap.set(n.id, Date.now());
+  const restored = { ...structuredClone(picked.note), id: n.id, created: n.created, trashedAt: null };
+  E.note = restored; await saveCurrent(); renderEditor(); toast('Version restored. The one you replaced is in History.');
+}
+
+// ---------- settings ----------
+async function askPassphrase(title, note) {
+  return modal(title, close => {
+    const p = h('input', { id: 'ask-pass', type: 'password', autocomplete: 'current-password' });
+    const f = h('form', { class: 'stack' }, note && h('p', { class: 'muted', text: note }), h('label', {}, 'Passphrase', p),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Continue')));
+    f.addEventListener('submit', e => { e.preventDefault(); close(p.value); });
+    return f;
+  });
+}
+async function verifyPassphrase(title, note) {
+  const p = await askPassphrase(title, note); if (p == null) return null;
+  try { VN.closeSession(await VN.openVault(S.vault, p, S.vault.sk)); return p; } catch (e) { toast('That passphrase is not right.'); return null; }
+}
+async function openSettings() {
+  await saveCurrent();
+  const v = S.vault;
+  let est = ''; try { const e = await navigator.storage.estimate(); est = 'This site is using ' + fmtSize(e.usage || 0) + ' of about ' + fmtSize(e.quota || 0) + ' allowed by the browser.'; } catch (e) {}
+  const act = await modal('Settings for "' + v.name + '"', close => {
+    const sel = h('select', { id: 'set-autolock', onchange: async e => { v.settings = { ...v.settings, autoLock: +e.target.value }; await Store.putVault(v); toast('Auto-lock updated.'); } },
+      [1, 5, 15, 60].map(m => h('option', { value: m, selected: (v.settings.autoLock || 5) === m }, m === 60 ? '1 hour' : m + ' minute' + (m > 1 ? 's' : ''))));
+    const b = (id, label, cls) => h('button', { class: 'btn ' + (cls || ''), id: 'set-' + id, onclick: () => close(id) }, label);
+    return h('div', { class: 'stack' },
+      h('label', {}, 'Lock automatically after no activity for', sel),
+      h('h3', { text: 'Unlocking' }),
+      h('div', { class: 'row' }, b('pin', S.pin ? 'Change quick-lock PIN' : 'Set a quick-lock PIN'), S.pin && b('pinoff', 'Remove PIN'), b('pass', 'Change passphrase')),
+      h('p', { class: 'small muted', text: 'A PIN only re-opens the vault during this session after a quick lock. Three wrong attempts, 12 hours, or closing the page all bring back the passphrase.' }),
+      h('h3', { text: 'Recovery and backup' }),
+      h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('export', 'Export backup package')),
+      h('h3', { text: 'Vault' }),
+      h('div', { class: 'row' }, b('rename', 'Rename'), b('delete', 'Delete vault', 'danger')),
+      h('p', { class: 'small muted', text: est }),
+      h('p', { class: 'small muted mono', text: 'Vault Notes v' + APP_VERSION + ' · format v' + v.header.v + ' · AES-256-GCM · ' + v.header.kdf.alg + ' ×' + v.header.kdf.iter.toLocaleString('en') }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => close() }, 'Done')));
+  });
+  if (act === 'export') return exportVaults([v]);
+  if (act === 'pinoff') { S.pin = null; return toast('PIN removed.'); }
+  if (act === 'pin') {
+    const pin = await modal('Set a quick-lock PIN', close => {
+      const p = h('input', { id: 'pin-new', type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 12 });
+      const f = h('form', { class: 'stack' }, h('label', {}, 'PIN (6 to 12 digits)', p), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Set PIN')));
+      f.addEventListener('submit', e => { e.preventDefault(); if (!/^\d{6,12}$/.test(p.value)) return toast('Use 6 to 12 digits.'); close(p.value); });
+      return f;
+    });
+    if (!pin) return;
+    S.pin = { vaultId: v.id, wrap: await VN.pinWrap(S.session, pin), tries: 0, until: Date.now() + 12 * 36e5 };
+    return toast('PIN set for this session. "Lock" now asks for the PIN.');
+  }
+  if (act === 'pass') {
+    const cur = await verifyPassphrase('Current passphrase'); if (!cur) return;
+    const np = await modal('New passphrase', close => {
+      const a = h('input', { id: 'np-1', type: 'password', autocomplete: 'new-password' }), b2 = h('input', { id: 'np-2', type: 'password', autocomplete: 'new-password' });
+      const f = h('form', { class: 'stack' }, h('label', {}, 'New passphrase', a), h('label', {}, 'New passphrase again', b2),
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Change')));
+      f.addEventListener('submit', e => { e.preventDefault(); const s = strength(a.value); if (!s.ok) return toast(s.label); if (a.value !== b2.value) return toast('The two passphrases do not match.'); close(a.value); });
+      return f;
+    });
+    if (!np) return;
+    v.header = await VN.changePassphrase(v, S.session, np); await Store.putVault(v);
+    return toast('Passphrase changed. Older backup packages still open with the old passphrase.');
+  }
+  if (act === 'sk') {
+    if (!await verifyPassphrase('Confirm it is you', 'Enter the passphrase to show the Secret Key.')) return;
+    return modal('Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', text: v.sk }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(v.sk, 'Secret Key copied') }, 'Copy key'),
+        h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'),
+        h('button', { class: 'btn primary', onclick: () => close() }, 'Done'))));
+  }
+  if (act === 'rename') {
+    const nm = await modal('Rename vault', close => {
+      const i = h('input', { id: 'rn-name', value: v.name, maxlength: 60 });
+      const f = h('form', { class: 'stack' }, h('label', {}, 'Vault name', i), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Rename')));
+      f.addEventListener('submit', e => { e.preventDefault(); close(i.value.trim()); });
+      return f;
+    });
+    if (!nm) return;
+    v.name = nm; await Store.putVault(v); const el = document.querySelector('.vname'); if (el) el.textContent = nm; return;
+  }
+  if (act === 'delete') {
+    const typed = await modal('Delete "' + v.name + '" from this device?', close => {
+      const i = h('input', { id: 'del-name', autocomplete: 'off' });
+      const f = h('form', { class: 'stack' }, h('p', { text: 'Every note, file and version in this vault is removed from this device. Backup packages you saved elsewhere are not affected.' }),
+        h('label', {}, 'Type the vault name to confirm', i), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn danger', type: 'submit' }, 'Delete vault')));
+      f.addEventListener('submit', e => { e.preventDefault(); close(i.value.trim()); });
+      return f;
+    });
+    if (typed == null) return;
+    if (typed !== v.name) return toast('The name did not match, so nothing was deleted.');
+    await Store.delVault(v.id); S.vaults = await Store.vaults(); S.pin = null; await lock({ full: true, reason: 'Vault deleted from this device.' });
+  }
+}
+
+// ---------- start ----------
+for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => { S.lastActive = Date.now(); }, true);
+addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && S.session) { e.preventDefault(); saveCurrent(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden && S.session) saveCurrent(); });
+setInterval(() => {
+  if (S.session && Date.now() - S.lastActive > ((S.vault.settings && S.vault.settings.autoLock) || 5) * 60e3) lock({ reason: 'Locked after a period of no activity.' });
+}, 5000);
+(async () => { S.durable = await Store.init(); S.vaults = await Store.vaults(); render(); })();
+</script>
+</body>
+</html>
