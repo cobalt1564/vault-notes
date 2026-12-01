@@ -283,6 +283,6 @@ const VN = (() => {
 
   return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
     sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage,
-    resumeSession: sessionFromMK, signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
+    signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
 })();
 if (typeof module !== 'undefined') module.exports = VN;

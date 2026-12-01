@@ -1,15 +1,12 @@
 # Vault Notes
 
-Encrypted notes in a single HTML file, with optional sync and a browser extension. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
+Encrypted notes in a single HTML file, with optional sync. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
 
-**Status:** personal project, version 0.7.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
+**Status:** personal project, version 0.7.1. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
 
 ## Use it
 
-- **Web app:** open `index.html` from an https address, or as a local file in a desktop browser. Everything it needs is inside that one file.
-- **Chrome extension:** in `chrome://extensions` turn on Developer mode, choose **Load unpacked**, and pick the `extension/` folder. Works in Chrome, Edge and Brave on desktop.
-
-The web app and the extension each keep their own copy of your vaults. Use sync or a backup package to move a vault between them.
+Open `index.html` from an https address, or as a local file in a desktop browser. Everything it needs is inside that one file.
 
 ## How it protects notes
 
@@ -29,13 +26,12 @@ Every item carries a change stamp signed with a key derived from the vault's mas
 ## Build and test
 
 ```
-node build.js          # builds index.html and the extension/ folder
+node build.js          # builds index.html
 node test-core.js      # encryption core
 node test-sync.js      # sync engine with simulated devices
 node test-e2e.js       # the app in headless Chrome
 node test-dropbox.js   # two browsers through a simulated Dropbox
 node test-peer.js      # three browsers syncing directly
-node test-ext.js       # the extension loaded into Chrome
 ```
 
 The browser tests need Playwright and Chrome. The Dropbox test runs against a simulation of Dropbox's documented HTTP behaviour, not the real service.
@@ -47,6 +43,5 @@ The browser tests need Playwright and Chrome. The Dropbox test runs against a si
 | `dropbox.js` | Dropbox as a sync folder |
 | `peer.js` | device-to-device connection and exchange |
 | `app.src.html` | interface and app logic |
-| `extension-src/` | extension manifest, background script, icons |
 | `vendor/` | hash-wasm 4.12.0 Argon2 (MIT), qrcode-generator 1.4.4 (MIT), jsQR 1.4.0 (Apache-2.0) |
-| `index.html`, `extension/` | built output |
+| `index.html` | built output |
