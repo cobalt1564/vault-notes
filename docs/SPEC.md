@@ -2,7 +2,9 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.10.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.15.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+
+The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
@@ -107,7 +109,6 @@ A registry of small utilities, none of which store or send anything.
 - **File fingerprint checker.** Streaming SHA-256 (hash-wasm), compared against a pasted value or between two files.
 - **Split a secret.** Shamir's secret sharing over GF(256) (polynomial 0x11b), one polynomial per byte, random coefficients from `crypto.getRandomValues`. A 4-byte SHA-256 checksum is appended to the secret before splitting so a wrong rebuild is detected. Piece format: `VNS1.<set>.<k>.<n>.<x>.<length>.<base32 data>.<check>`; the check catches typing mistakes in a single piece. Limits: 4,000 bytes, 2 to 16 pieces (the screen offers 2 to 8).
 - **Photo detail remover.** JPEG: drops APP1 (EXIF, XMP), APP13, comments, other APPn segments and anything after the end-of-image marker; keeps JFIF, the colour profile, Adobe APP14 and a new minimal EXIF holding only orientation when it is not upright. PNG: drops tEXt, zTXt, iTXt, eXIf, tIME and trailing data. WebP: drops EXIF and XMP chunks and clears their flags. Image data is copied byte for byte. Other formats are redrawn on a canvas and saved as JPEG at quality 0.92.
-
 - **Keys and signatures.** A person's key is two P-256 pairs: ECDH for encryption, ECDSA for signing. Public card: `VNK1.<name>.<both public keys, 130 bytes>.<check>`. Fingerprint: first 80 bits of SHA-256 of the 130 bytes. Encrypting for a key: one-time ECDH pair, HKDF-SHA-256 with a random 32-byte salt and info bound to both public keys, giving a 256-bit key; a 113-byte header (`VNPK1`, recipient id, one-time public key, salt) is followed by an ordinary Files archive keyed by it (`.vnpk`; text uses the same bytes in an armoured block). Signature: `VNSIG1.<signer keys>.<64-byte ECDSA/SHA-256 signature>.<time>` over a string naming the kind (file or text), the time and the SHA-256 of the content; signed text is normalised for line endings and trailing spaces first. Encryption for a key does not identify the sender. Not post-quantum.
   The key pair and the list of people are one record per vault, stored as a note with `kind: 'keys'` and a fixed id, hidden from the notes list, so it is encrypted, synced and backed up by the existing machinery.
 
@@ -128,8 +129,8 @@ Fourteen suites: encryption core; sync engine with simulated devices; the Files 
 
 ## Not built yet
 
-- Further tools under discussion: passphrase generator, file fingerprint checker, photo metadata remover, offline QR transfer, public-key encryption, signing and verifying, two-factor codes in notes. The layout for these is still to be agreed.
-- Shared recovery (split a key into pieces, any two of three unlock).
+- QR text longer than one code (multi-part codes); a camera scanner for two-factor setup codes (a picture of the code works today).
+- Signing combined with encrypting in one step; merging two devices' changes to the key record.
 - Offline use of the hosted web app on iPhone (it loads from the address each time).
 - A native iPhone app; KeePass import and export.
 - OneDrive or iCloud sync; cleaning up stray files left in Dropbox by an interrupted sync.
