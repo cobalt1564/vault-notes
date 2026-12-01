@@ -2,7 +2,7 @@
 
 Encrypted notes, plus tools for encrypting and moving files, in a single HTML file. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
 
-**Status:** personal project, version 0.20.1. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
+**Status:** personal project, version 0.21.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
 
 ## Use it
 

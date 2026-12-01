@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.20.1'));
+  assert((await page.textContent('body')).includes('v0.21.0'));
   await shot('1-picker-empty');
 
   // create: weak passphrase refused, hint containing passphrase refused
@@ -124,7 +124,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   // biometric unlock, using Chrome's virtual platform authenticator
   const cdp = await ctx.newCDPSession(page); await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+  const bioAuth = (await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } })).authenticatorId;
   await page.click('#settings'); await page.click('#set-pinoff');
   const toastHas = t => page.waitForFunction(x => document.querySelector('#toast').textContent.includes(x), t);
   const stored = () => page.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('vaultnotes'); q.onsuccess = () => r(q.result); }); return new Promise(r => { const q = db.transaction('vaults').objectStore('vaults').getAll(); q.onsuccess = () => r(q.result.map(v => ({ sk: v.sk, mode: v.bio && v.bio.mode, hasBox: !!(v.bio && v.bio.box), hasSkBox: !!(v.bio && v.bio.skBox) }))[0]); }); });
@@ -163,6 +163,16 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   await relock(); await page.click('#ul-bio'); await page.waitForSelector('#list .item');
   await setBio('off'); assert.deepStrictEqual(await stored(), { sk: sk1, mode: undefined, hasBox: false, hasSkBox: false });
   step('passphrase demanded after 14 days, then biometrics resume; turning it off restores passphrase-only');
+
+  // an existing passkey can be reused, so a password manager that syncs passkeys does not collect one per device
+  const countKeys = async () => { let n = 0; try { const t = await cdp.send('WebAuthn.getCredentials', { authenticatorId: bioAuth }); n = t.credentials.length; } catch (e) { n = -1; } return n; };
+  const keysBefore = await countKeys(); assert(keysBefore >= 1, 'earlier setups left passkeys behind: ' + keysBefore);
+  await page.click('#settings'); await page.click('#set-bio'); await page.fill('#ask-pass', PASS); await page.click('.modal button[type=submit]');
+  await page.check('#bio-m-bio'); await page.check('#bio-existing'); await page.click('#bio-save'); await toastHas('Biometric unlock is on');
+  assert.strictEqual(await countKeys(), keysBefore, 'no new passkey was created');
+  await relock(); await page.click('#ul-bio'); await page.waitForSelector('#list .item');
+  await setBio('off');
+  step('biometric unlock can be set up with a passkey that already exists, creating no new one, and it unlocks the vault');
 
   // change passphrase, hint and Secret Key
   const PASS2 = PASS + ' seven';

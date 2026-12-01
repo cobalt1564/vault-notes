@@ -177,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.20.1';
+const APP_VERSION = '0.21.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -338,6 +338,16 @@ const Bio = {
     const bio = { credId: new Uint8Array(cred.rawId), prfSalt };
     const first = ext.results && ext.results.first;
     return { ...bio, prfOut: first ? new Uint8Array(first) : await Bio.prf(bio) };   // some devices need a second prompt
+  },
+  // Reuse a passkey that already exists (for example one a password manager synced from another device) instead of making another.
+  // Any passkey for this address will do: it is only asked to release a key, which then locks this vault's key on this device.
+  async adopt() {
+    const prfSalt = VN.rand(32); let a;
+    try { a = await navigator.credentials.get({ publicKey: { challenge: VN.rand(32), userVerification: 'required', timeout: 120000, extensions: { prf: { eval: { first: prfSalt } } } } }); }
+    catch (e) { throw Bio.explain(e); }
+    const r = a.getClientExtensionResults().prf;
+    if (!r || !r.results || !r.results.first) throw new Error('That passkey did not release a key in this browser, so it cannot be reused here. Untick the box to create a new one instead.');
+    return { credId: new Uint8Array(a.rawId), prfSalt, prfOut: new Uint8Array(r.results.first) };
   },
   async prf(bio) {
     let a;
@@ -1162,7 +1172,8 @@ async function openSettings() {
         opt('off', 'off', 'Off', 'Passphrase only.'),
         h('label', {}, 'PIN (6 to 12 digits)', pin),
         h('p', { class: 'small muted', text: 'The passphrase always works as a fallback, and the first two options ask for it every ' + BIO_PASS_DAYS + ' days.' }),
-        h('div', { class: 'notice', text: 'Saving will make your device offer to create a passkey called "Vault: ' + v.name + '". That is expected: the passkey is how the device releases the key after your face or fingerprint. It is not a login and is never sent anywhere. Each device is set up separately.' }),
+        h('label', { class: 'check', for: 'bio-existing' }, h('input', { type: 'checkbox', id: 'bio-existing' }), h('span', {}, h('strong', { text: 'Use a passkey I already have' }), h('br'), h('span', { class: 'small muted', text: 'Tick this if you set up biometrics for this vault on another device and saved the passkey in a password manager that syncs, such as 1Password or Apple Passwords. You will be asked to pick it, and no new passkey is made.' }))),
+        h('div', { class: 'notice', text: 'Unless the box above is ticked, saving will make your device offer to create a passkey called "Vault: ' + v.name + '". That is expected: the passkey is how the device releases the key after your face or fingerprint. It is not a login and is never sent anywhere. Each device is set up separately.' }),
         h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'bio-save' }, 'Save')));
       f.addEventListener('submit', async e => {
         e.preventDefault();
@@ -1171,7 +1182,7 @@ async function openSettings() {
         if (mode === 'bio+pin' && !/^\d{6,12}$/.test(pin.value)) return toast('Use 6 to 12 digits for the PIN.');
         if (mode === 'off') return close({ mode });
         const btn = $('#bio-save'); btn.disabled = true; btn.textContent = 'Waiting for your device…';
-        try { close({ mode, pin: pin.value, en: await Bio.enrol(v) }); }       // called straight from the tap, as browsers require
+        try { close({ mode, pin: pin.value, en: $('#bio-existing').checked ? await Bio.adopt() : await Bio.enrol(v) }); }       // called straight from the tap, as browsers require
         catch (err) { toast(err.message); if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Save'; } }
       });
       return f;

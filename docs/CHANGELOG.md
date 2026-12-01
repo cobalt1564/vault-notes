@@ -4,7 +4,12 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.20.1. The relay features are built in but switched off until a relay address is set.
+**Release status:** the live web app is at 0.21.0. The relay features are built in but switched off until a relay address is set.
+
+## 0.21.0 (1 Dec 2026) Reuse an existing passkey for biometric unlock
+- Biometric setup has a new tick box, "Use a passkey I already have". With a password manager that syncs passkeys (1Password, Apple Passwords), a second device can pick the passkey made on the first instead of creating another, so there is one entry per vault instead of one per device.
+- If the chosen passkey will not release a key in that browser, the app says so and a new one can be created as before.
+- Tested with a simulated passkey only.
 
 ## 0.20.1 (1 Dec 2026)
 - **Fixed:** an automatic backup folder inside Dropbox filled up with numbered copies, "(1)", "(2)" and so on. The backup file is now rewritten only when the vault has actually changed, and choosing a folder that looks synced (Dropbox, OneDrive, iCloud Drive, Google Drive) shows a warning first.
