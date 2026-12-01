@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.2.0'));
+  assert((await page.textContent('body')).includes('v0.2.1'));
   await shot('1-picker-empty');
 
   // create: weak passphrase refused, hint containing passphrase refused
@@ -123,15 +123,22 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   // change passphrase, hint and Secret Key
   const PASS2 = PASS + ' seven';
-  await page.click('#settings'); await page.click('#set-pass'); await page.fill('#ask-pass', PASS); await page.click('.modal >> text=Continue');
+  // cancelling the warning changes nothing
+  await page.click('#settings'); await page.click('#set-pass'); await page.waitForSelector('#warn-ok'); await page.click('#warn-cancel');
+  assert.strictEqual(await page.locator('.modal').count(), 0);
+  await page.click('#settings'); await page.click('#set-pass'); await page.click('#warn-ok'); await page.fill('#ask-pass', PASS); await page.click('.modal button[type=submit]');
   await page.fill('#np-1', PASS2); await page.fill('#np-2', PASS2); await page.click('.modal button[type=submit]');
+  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Tick the box'));
+  await page.check('#np-ok'); await page.click('.modal button[type=submit]');
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Passphrase changed'));
   await page.click('#settings'); await page.click('#set-hint'); await page.fill('#hint-in', 'shelf plus one'); await page.click('.modal >> text=Save hint');
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Hint saved'));
-  await page.click('#settings'); await page.click('#set-newsk'); await page.fill('#ask-pass', PASS2); await page.click('.modal button[type=submit]');
+  await page.click('#settings'); await page.click('#set-newsk'); await page.click('#warn-ok'); await page.fill('#ask-pass', PASS2); await page.click('.modal button[type=submit]');
   await page.waitForSelector('#newsk-val', {timeout:6000}).catch(async e => { console.log('TOAST:', await page.textContent('#toast'), '| MODAL:', await page.innerText('#modal-root'), '| ERR:', errors); throw e; }); const sk2 = await page.textContent('#newsk-val');
-  assert(/^V1-/.test(sk2) && sk2 !== sk1); await page.click('.modal >> text=Done');
-  step('changed passphrase, hint and Secret Key while unlocked');
+  assert(/^V1-/.test(sk2) && sk2 !== sk1);
+  assert(await page.isDisabled('#newsk-done')); await page.keyboard.press('Escape'); assert.strictEqual(await page.locator('#newsk-val').count(), 1, 'new key dialog cannot be dismissed by accident');
+  await page.check('#newsk-ok'); await page.click('#newsk-done');
+  step('credential changes warn first, can be cancelled, and require confirmation; passphrase, hint and Secret Key changed');
 
   // export package, check contents, wipe, import, unlock with new credentials
   await page.click('#settings');

@@ -332,7 +332,7 @@ const VN = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.2.1';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -359,13 +359,14 @@ const fmtDate = t => new Date(t).toLocaleString(undefined, { dateStyle: 'medium'
 const cleanFolder = s => String(s || '').split('/').map(x => x.trim()).filter(Boolean).join('/');
 const slug = s => (s || 'vault').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'vault';
 
-function modal(title, build) {
+function modal(title, build, opts) {
+  const sticky = opts && opts.sticky;   // sticky dialogs can only be closed by their own buttons
   return new Promise(res => {
     const root = $('#modal-root');
     const close = v => { root.replaceChildren(); res(v); };
     const box = h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title }, h('h2', { text: title }), build(close));
-    const back = h('div', { class: 'backdrop', onclick: e => { if (e.target === back) close(undefined); } }, box);
-    back.addEventListener('keydown', e => { if (e.key === 'Escape') close(undefined); });
+    const back = h('div', { class: 'backdrop', onclick: e => { if (e.target === back && !sticky) close(undefined); } }, box);
+    back.addEventListener('keydown', e => { if (e.key === 'Escape' && !sticky) close(undefined); });
     root.replaceChildren(back);
     const f = box.querySelector('input,select,textarea,button'); if (f) f.focus();
   });
@@ -885,6 +886,12 @@ async function openHistory(n) {
 }
 
 // ---------- settings ----------
+function warnBox(title, points, okLabel) {
+  return modal(title, close => h('div', { class: 'stack' },
+    h('div', { class: 'notice' }, h('ul', { style: 'margin:0;padding-left:1.1rem;display:grid;gap:.35rem' }, points.map(t => h('li', { text: t })))),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', id: 'warn-cancel', onclick: () => close(false) }, 'Cancel'),
+      h('button', { class: 'btn danger', id: 'warn-ok', onclick: () => close(true) }, okLabel))));
+}
 async function askPassphrase(title, note) {
   return modal(title, close => {
     const p = h('input', { id: 'ask-pass', type: 'password', autocomplete: 'current-password' });
@@ -933,17 +940,26 @@ async function openSettings() {
     return toast('PIN set for this session. "Lock" now asks for the PIN.');
   }
   if (act === 'pass') {
+    if (!await warnBox('Change the passphrase?', [
+      'The current passphrase stops opening this vault on this device as soon as you confirm.',
+      'There is no reset. If you forget the new passphrase, the notes cannot be recovered by anyone.',
+      'Backup packages you saved earlier still open with the old passphrase, so keep a record of it or replace those backups.',
+      'Other devices keep using the old passphrase until you import a fresh package there.'], 'Continue')) return;
     const cur = await verifyPassphrase('Current passphrase'); if (!cur) return;
     const np = await modal('New passphrase', close => {
       const a = h('input', { id: 'np-1', type: 'password', autocomplete: 'new-password' }), b2 = h('input', { id: 'np-2', type: 'password', autocomplete: 'new-password' });
-      const f = h('form', { class: 'stack' }, h('label', {}, 'New passphrase', a), h('label', {}, 'New passphrase again', b2),
-        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Change')));
-      f.addEventListener('submit', e => { e.preventDefault(); const s = strength(a.value); if (!s.ok) return toast(s.label); if (a.value !== b2.value) return toast('The two passphrases do not match.'); close(a.value); });
+      const ok = h('input', { type: 'checkbox', id: 'np-ok' });
+      const f = h('form', { class: 'stack' }, h('label', {}, 'New passphrase (spaces are allowed and count)', a), h('label', {}, 'New passphrase again', b2),
+        h('label', { class: 'check', for: 'np-ok' }, ok, 'I have recorded the new passphrase somewhere safe, or I am sure I will remember it.'),
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn danger', type: 'submit' }, 'Change passphrase')));
+      f.addEventListener('submit', e => { e.preventDefault(); const s = strength(a.value); if (!s.ok) return toast(s.label); if (a.value !== b2.value) return toast('The two passphrases do not match.');
+        if (v.hint && v.hint.toLowerCase().includes(a.value.toLowerCase())) return toast('Your hint contains this passphrase. Change the hint first.');
+        if (!ok.checked) return toast('Tick the box to confirm you have recorded the new passphrase.'); close(a.value); });
       return f;
     });
     if (!np) return;
     v.header = await VN.changePassphrase(v, S.session, np); await Store.putVault(v);
-    return toast('Passphrase changed. Older backup packages still open with the old passphrase.');
+    return toast('Passphrase changed. Export a fresh backup package now.');
   }
   if (act === 'hint') {
     const ht = await modal('Passphrase hint', close => {
@@ -958,14 +974,20 @@ async function openSettings() {
     v.hint = ht.text; await Store.putVault(v); return toast(ht.text ? 'Hint saved.' : 'Hint removed.');
   }
   if (act === 'newsk') {
-    const cur = await verifyPassphrase('Change the Secret Key', 'A new Secret Key replaces the current one on this device. Enter the passphrase to continue.'); if (!cur) return;
+    if (!await warnBox('Change the Secret Key?', [
+      'A new Secret Key is generated and the current one stops opening this vault on this device.',
+      'Your printed recovery sheet becomes out of date. You will need to save the new one before you can continue.',
+      'Backup packages you saved earlier still need the OLD key, so keep it with them or replace those backups.',
+      'Other devices keep using the old key until you import a fresh package there and enter the new key.'], 'Continue')) return;
+    const cur = await verifyPassphrase('Enter the passphrase', 'Needed to lock the vault with the new Secret Key.'); if (!cur) return;
     const nk = await VN.changeSecretKey(v, S.session, cur);
     v.header = nk.header; v.sk = nk.sk; await Store.putVault(v);
     return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: v.sk }),
       h('div', { class: 'notice', text: 'Save this now and destroy the old recovery sheet. Backup packages made before this moment still need the old key, so export a fresh package too.' }),
+      h('label', { class: 'check', for: 'newsk-ok' }, h('input', { type: 'checkbox', id: 'newsk-ok', onchange: e => { $('#newsk-done').disabled = !e.target.checked; } }), 'I have saved the new Secret Key somewhere other than this device.'),
       h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(v.sk, 'Secret Key copied') }, 'Copy key'),
         h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'),
-        h('button', { class: 'btn primary', onclick: () => close() }, 'Done'))));
+        h('button', { class: 'btn primary', id: 'newsk-done', disabled: true, onclick: () => close() }, 'Done'))), { sticky: true });
   }
   if (act === 'sk') {
     if (!await verifyPassphrase('Confirm it is you', 'Enter the passphrase to show the Secret Key.')) return;
