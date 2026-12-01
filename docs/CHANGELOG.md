@@ -9,7 +9,7 @@ Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.co
 ## 0.22.0 (1 Dec 2026) Interrupted transfers carry on
 - A file transfer cut off by a lost connection is now paused, not abandoned. Files that fully arrived are kept and are not sent again; when the two devices are connected again the rest carries on by itself, into the same place, with no need to accept a second time.
 - The one file that was part-way through is sent again from its start (there is no resuming inside a file yet).
-- This works automatically where the devices can find each other again by themselves (through Dropbox or the relay). After pairing by long code, connect again and press Send to carry on.
+- This works automatically where the devices can find each other again by themselves (through Dropbox or the relay). After pairing by long code, pair the two devices again and the transfer carries on.
 - While two devices are connected the screen is kept awake, which removes the commonest cause of drops on a phone. Switching to another app still pauses the page.
 - A dropped link is now redialled for much longer (up to 40 tries) while both devices have the Send tab on screen.
 
