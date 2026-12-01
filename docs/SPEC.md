@@ -95,6 +95,19 @@ Uses the browser's File System Access feature (Chrome and Edge on desktop). The 
 
 **Output.** Chrome and Edge on desktop write through the File System Access feature. Elsewhere output is collected in memory and saved through a normal download.
 
+## Send tab
+
+Device-to-device transfer of files and text (described under the Files tab, moved here in 0.11.0), plus text by QR code: up to 1,200 bytes of UTF-8 in one byte-mode QR code at error-correction level L, holding the text exactly as typed (not encrypted; any camera can read it). Scanning uses the camera, or a picture of the code.
+
+## Tools tab
+
+A registry of small utilities, none of which store or send anything.
+
+- **Passphrase generator.** Words drawn from the EFF large list (7,776 words, 12.9 bits each) using rejection sampling over `crypto.getRandomValues`, so every word is equally likely. Strength is reported in bits.
+- **File fingerprint checker.** Streaming SHA-256 (hash-wasm), compared against a pasted value or between two files.
+- **Split a secret.** Shamir's secret sharing over GF(256) (polynomial 0x11b), one polynomial per byte, random coefficients from `crypto.getRandomValues`. A 4-byte SHA-256 checksum is appended to the secret before splitting so a wrong rebuild is detected. Piece format: `VNS1.<set>.<k>.<n>.<x>.<length>.<base32 data>.<check>`; the check catches typing mistakes in a single piece. Limits: 4,000 bytes, 2 to 16 pieces (the screen offers 2 to 8).
+- **Photo detail remover.** JPEG: drops APP1 (EXIF, XMP), APP13, comments, other APPn segments and anything after the end-of-image marker; keeps JFIF, the colour profile, Adobe APP14 and a new minimal EXIF holding only orientation when it is not upright. PNG: drops tEXt, zTXt, iTXt, eXIf, tIME and trailing data. WebP: drops EXIF and XMP chunks and clears their flags. Image data is copied byte for byte. Other formats are redrawn on a canvas and saved as JPEG at quality 0.92.
+
 ## Storage layout (IndexedDB version 2)
 
 - `vaults`: `{id, name, hint, created, header, sk, meta{mt, dv, sig}, fmt, bio{…}, sync{dropbox{appKey, tok, rev, last, err}, base{…}}, dropboxKey, autoBackup{dir, file, last, day, err, need}, settings{autoLock, lastExport}}`
@@ -104,7 +117,7 @@ Browser limits: Chrome and Safari allow a site up to about 60% of the disk; Fire
 
 ## Tests
 
-Nine suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; the automatic backup file; the Files tab in real browsers.
+Twelve suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab and QR text transfer in real browsers.
 
 ## Not built yet
 
@@ -117,7 +130,7 @@ Nine suites: encryption core; sync engine with simulated devices; the Files arch
 ## Known limits
 
 - Unreviewed code. Standard primitives and widely used libraries, but no independent security audit.
-- Not yet tried for real: Dropbox's live service, device-to-device between two physical devices, QR scanning with a camera, the real folder and save choosers (automatic backup and the Files tab), file transfer between two physical devices, biometrics beyond one iPhone, Argon2id speed on older phones.
+- Not yet tried for real: Dropbox's live service, device-to-device between two physical devices, QR scanning with a camera (pairing codes and text), the real folder and save choosers (automatic backup and the Files tab), file transfer between two physical devices, biometrics beyond one iPhone, Argon2id speed on older phones.
 - Sync relies on device clocks to order edits. A device with a badly wrong clock can win or lose a clash it should not; the losing text is still kept in History.
 - A note edited after it was permanently deleted elsewhere comes back, but its deleted attachments do not.
 - Browser storage can be cleared by the browser, which is why it is treated as a working copy.

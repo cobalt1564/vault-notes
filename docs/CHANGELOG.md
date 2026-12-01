@@ -4,7 +4,25 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.10.0.
+**Release status:** the live web app is at 0.13.0.
+
+## 0.13.0 (1 Dec 2026) Photo detail remover and text by QR code
+- New tool: removes the hidden details from photos (location, date, camera model, author, comments, editing history, and anything stuck on after the picture such as a short video clip). The original is not changed.
+- JPEG, PNG and WebP are trimmed without re-compressing, so the picture is identical. Only the "which way up" flag is kept. Other picture types are redrawn and saved as JPEG.
+- Send tab: short text (up to about 1,200 characters) can be shown as a QR code and scanned on another device with no network. A picture of the code can be used where the camera cannot.
+- Checked with an independent imaging library: pixels identical before and after, details gone.
+
+## 0.12.0 (1 Dec 2026) Split a secret into pieces
+- New tool: split any secret into 2 to 8 pieces where a chosen number of them rebuild it (for example any 2 of 3). Fewer pieces reveal nothing.
+- Vault Settings has "Split the Secret Key into pieces", which asks for the passphrase and then hands the key to the tool. Intended for the Legacy vault.
+- Each piece carries a check for typing mistakes and a set code; the rebuilt secret is checked before it is shown. Pieces can be saved as printable sheets.
+- Uses Shamir's secret sharing, written for this app and tested against every combination of pieces.
+
+## 0.11.0 (1 Dec 2026) Four tabs, passphrase generator, fingerprint checker
+- The app is now organised as Notes, Files, Send and Tools. Device-to-device file and text transfer moved from Files to Send. No features were removed.
+- New tool: passphrase generator using the EFF large word list, with a strength reading. "Suggest a strong one" appears when creating a vault.
+- New tool: file fingerprint checker (SHA-256), to confirm a download is genuine or that two files are identical. Large files are read in pieces.
+- Bundles the EFF large word list (CC BY 3.0 US) and the hash-wasm SHA-256 build (MIT).
 
 ## 0.10.0 (1 Dec 2026) Zip support in the Files tab
 - "Encrypt or zip to one file" now offers four formats: the Vault Notes file, an AES-256 zip, an AES-256 zip with names hidden (a zip inside an encrypted zip), and a plain zip.
