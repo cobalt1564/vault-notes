@@ -97,6 +97,7 @@ const Peer = (() => {
       },
       get open() { return !dead; }, log,
       close() { fail('Closed.'); },
+      drop() { fail('The connection to the other device was lost.'); },          // ends the link the way a network fault would
     };
   }
   const opened = (pc, ch) => new Promise((res, rej) => {

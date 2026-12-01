@@ -198,7 +198,7 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   await M.has('Received 1 file'); await A.has('Sent 1 file');
   const [dl3] = await Promise.all([M.page.waitForEvent('download'), M.page.click('#f-save-0')]); assert(fs.readFileSync(await dl3.path()).equals(big));
   await A.page.setInputFiles('#f-add', [F2]); await A.page.click('#f-send'); await M.page.waitForSelector('#f-accept'); await M.page.context().close();
-  await A.toast('connection to the other device'); await A.page.waitForSelector('#f-connect'); await A.page.waitForSelector('#f-dropped'); const alog = await A.page.textContent('#f-droplog'); assert(alog.includes('connected') && alog.includes('ended:'), alog); assert((await A.page.textContent('#f-dropped')).includes('Connect again'));
+  await A.page.waitForFunction(() => F.result && F.result.paused && F.result.text.includes('The connection was lost part-way'), null, { timeout: 60000 }); await A.page.waitForSelector('#f-connect'); assert(await A.page.evaluate(() => F.picked.length >= 1 && !F.busy), 'the unsent files are kept ready'); await A.page.waitForSelector('#f-dropped'); const alog = await A.page.textContent('#f-droplog'); assert(alog.includes('connected') && alog.includes('ended:'), alog); assert((await A.page.textContent('#f-dropped')).includes('Connect again'));
   step('a browser without disk access receives into memory and saves; a dropped connection is reported and cleaned up');
 
   // the vault is untouched by the Files tab, and stays open while it is used

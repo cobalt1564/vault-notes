@@ -4,7 +4,14 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.21.0. The relay features are built in but switched off until a relay address is set.
+**Release status:** the live web app is at 0.22.0. The relay features are built in but switched off until a relay address is set.
+
+## 0.22.0 (1 Dec 2026) Interrupted transfers carry on
+- A file transfer cut off by a lost connection is now paused, not abandoned. Files that fully arrived are kept and are not sent again; when the two devices are connected again the rest carries on by itself, into the same place, with no need to accept a second time.
+- The one file that was part-way through is sent again from its start (there is no resuming inside a file yet).
+- This works automatically where the devices can find each other again by themselves (through Dropbox or the relay). After pairing by long code, connect again and press Send to carry on.
+- While two devices are connected the screen is kept awake, which removes the commonest cause of drops on a phone. Switching to another app still pauses the page.
+- A dropped link is now redialled for much longer (up to 40 tries) while both devices have the Send tab on screen.
 
 ## 0.21.0 (1 Dec 2026) Reuse an existing passkey for biometric unlock
 - Biometric setup has a new tick box, "Use a passkey I already have". With a password manager that syncs passkeys (1Password, Apple Passwords), a second device can pick the passkey made on the first instead of creating another, so there is one entry per vault instead of one per device.

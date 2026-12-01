@@ -122,6 +122,22 @@ function fakeDropbox() {
   step('a link cut without warning is explained, then redialled automatically with no taps');
 
 
+  // ---- a transfer cut off by a lost connection pauses, then finishes by itself after the automatic reconnect ----
+  const parts = [1, 2, 3, 4, 5, 6].map(i => ({ name: 'part' + i + '.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(2000000, i) }));
+  await A.page.setInputFiles('#f-add', parts);
+  await B.page.evaluate(() => { const iv = setInterval(() => { if (F.inc && F.inc.names.length >= 2 && F.link) { clearInterval(iv); F.link.drop(); } }, 1); });
+  await A.page.click('#f-send'); await B.page.waitForSelector('#f-accept'); await B.page.click('#f-accept');
+  await A.page.waitForFunction(() => F.result && F.result.paused, null, { timeout: 30000 }); await B.page.waitForFunction(() => (F.result && F.result.paused) || F.inc, null, { timeout: 30000 });
+  const left = await A.page.evaluate(() => F.picked.length); assert(left >= 1 && left <= 4, 'files that fully arrived are not queued again: ' + left + ' left');
+  assert((await A.page.evaluate(() => F.result.text)).includes('carries on by itself'));
+  await B.page.waitForFunction(() => (document.querySelector('#f-result')?.textContent || '').includes('Received 6 files'), null, { timeout: 120000 });
+  await A.page.waitForFunction(() => (document.querySelector('#f-result')?.textContent || '').includes('Sent 6 files'), null, { timeout: 30000 });
+  assert((await A.page.textContent('#f-result')).includes('carried on after reconnecting')); assert((await B.page.textContent('#f-result')).includes('carried on after reconnecting'));
+  const arrived = await B.page.evaluate(async () => Promise.all(F.result.kept.map(async k => { const b = new Uint8Array(await k.blob.arrayBuffer()); return k.path + ':' + b.length + ':' + b[0] + ':' + b[b.length - 1] + ':' + b.every(x => x === b[0]); })));
+  assert.deepStrictEqual(arrived.sort(), [1, 2, 3, 4, 5, 6].map(i => 'part' + i + '.bin:2000000:' + i + ':' + i + ':true'), 'each file arrived once, whole and correct');
+  assert.strictEqual(await A.page.evaluate(() => F.picked.length + (F.retry ? 1 : 0)), 0); assert.strictEqual(await B.page.evaluate(() => F.resumeIn), null);
+  step('a transfer interrupted by a lost connection pauses on both devices, reconnects, and finishes without sending completed files again');
+
   // ---- a tampered note is still usable but no longer counts as verified; an offline device cannot be dialled ----
   await A.page.click('#f-disconnect'); await B.page.waitForSelector('#f-connect'); await A.page.waitForSelector('#f-connect');
   const tamper = async route => {

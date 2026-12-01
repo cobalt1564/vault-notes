@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-FUsFrFbClOBAEhEpfx3EvvkFa70G5WwrBOqq1IxVEmU=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-BNOJOzSxX8HUSNoacSgpQOktLIio+6jo0G6YGzfqnME=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-pW24Q99Z3novkcsLR/zHEUpYXBaYLErcWUNtsd9+kZM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-7jWbuNv5h/AU0knQCl83Ib3AUWYUqeJwABio2uJuBDk=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -895,6 +895,7 @@ const Peer = (() => {
       },
       get open() { return !dead; }, log,
       close() { fail('Closed.'); },
+      drop() { fail('The connection to the other device was lost.'); },          // ends the link the way a network fault would
     };
   }
   const opened = (pc, ch) => new Promise((res, rej) => {
@@ -1590,7 +1591,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.21.0';
+const APP_VERSION = '0.22.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -3141,7 +3142,7 @@ async function meetTick() {
     }
     // A link that dropped by accident (typically a phone leaving the app for a while) is dialled again by one side, the one with
     // the lower id, as soon as the other is seen to be back. Up to five tries, so a phone that stays away a few minutes is still caught.
-    if (F.dropped && (F.dropped.tries || 0) < 5 && F.lastPeer && !F.link && !Meet.dialing) { const d = devs.get(F.lastPeer); if (d && d.online && ME < F.lastPeer) { F.dropped.tries = (F.dropped.tries || 0) + 1; meetConnect(d, true); } }
+    if (F.dropped && (F.dropped.tries || 0) < 40 && F.lastPeer && !F.link && !Meet.dialing) { const d = devs.get(F.lastPeer); if (d && d.online && ME < F.lastPeer) { F.dropped.tries = (F.dropped.tries || 0) + 1; meetConnect(d, true); } }
     Meet.err = '';
   } catch (e) { Meet.err = (e && e.message) || 'Dropbox could not be reached.'; }
   Meet.busy = false; meetPaint();
@@ -3290,7 +3291,7 @@ async function rlTick() {
     rows.forEach((x, i) => { Rl.online[x.p.id] = !!got[i * 2]; });
     for (let i = 0; i < rows.length; i++) if (got[i * 2 + 1] && !F.link && !Rl.dialing && !Meet.dialing) { await rlAnswer(rows[i], got[i * 2 + 1]); break; }
     // an accidental drop is redialled by one side, as with Dropbox, unless Dropbox is already doing it
-    if (F.dropped && (F.dropped.tries || 0) < 5 && F.lastPeer && !F.link && !Rl.dialing && !Meet.dialing && !(meetReady() && Meet.devices.some(d => d.id === F.lastPeer))) {
+    if (F.dropped && (F.dropped.tries || 0) < 40 && F.lastPeer && !F.link && !Rl.dialing && !Meet.dialing && !(meetReady() && Meet.devices.some(d => d.id === F.lastPeer))) {
       const p = Rl.peers.find(x => x.id === F.lastPeer); if (p && Rl.online[p.id] && ME < p.id) { F.dropped.tries = (F.dropped.tries || 0) + 1; rlConnect(p, true); }
     }
     Rl.err = '';
@@ -3326,16 +3327,27 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 
 // ---- direct transfer between two paired devices ----
 async function connectFiles() { const link = await pairDialog(); if (link) adoptLink(link); }
+// While two devices are connected the screen is kept from dimming and locking, the commonest reason a phone drops the link.
+// Browsers only allow this while the page is on screen, and take it away when the page is hidden, so it is asked for again on return.
+let awake = null;
+async function keepAwake(on) {
+  try {
+    if (!on) { if (awake) { const a = awake; awake = null; await a.release(); } return; }
+    if (awake || !navigator.wakeLock || document.hidden) return;
+    awake = await navigator.wakeLock.request('screen'); awake.addEventListener('release', () => { awake = null; });
+  } catch (e) { awake = null; }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && F.link) keepAwake(true); });
 function adoptLink(link) {
   if (F.link) { link.close(); return; }
   F.byed = false; F.lastPeer = link.peer || null;
-  F.link = link; F.offer = null; F.inc = null; F.chain = Promise.resolve(); F.dropped = null;
+  F.link = link; keepAwake(true); resumeSoon(link); F.offer = null; F.inc = null; F.chain = Promise.resolve(); F.dropped = null;
   link.listen(m => { F.chain = F.chain.then(() => onFilesMsg(m)).catch(failIncoming); });
   link.onclose(gone => {
     if (F.link !== link) return;
     const why = gone && gone.message; F.dropped = why && why !== 'Closed.' && !F.byed ? { at: Date.now(), why, log: (link.log || []).slice() } : null;
     if (F.byed) toast('The other device disconnected.');
-    F.link = null; F.offer = null; if (F.textAck) F.textAck.reject(new Error('The connection to the other device closed.'));
+    F.link = null; F.offer = null; keepAwake(false); if (F.textAck) F.textAck.reject(new Error('The connection to the other device closed.'));
     const err = new Error('The connection to the other device closed.');
     if (F.out) { F.out.accepted.reject(err); F.out.finished.reject(err); }
     if (F.inc) failIncoming(err);
@@ -3349,6 +3361,13 @@ function disconnectFiles() { const l = F.link; if (!l) return; l.send({ t: 'x-by
 async function failIncoming(e) {
   const inc = F.inc; F.inc = null;
   if (inc && inc.cur) { try { await inc.cur.w.abort(); } catch (x) {} }
+  if (inc && !F.link && F.dropped) {        // lost connection, not a fault in the files: keep the place so the sender can carry on
+    F.resumeIn = { id: inc.id, sink: inc.sink, names: inc.names, peer: F.lastPeer || null, first: true, at: Date.now() };
+    const n = inc.names.length;
+    F.busy = false; fstatus('', 0, 0);
+    F.result = { at: 'send', paused: true, text: 'The connection was lost part-way. ' + n + ' file' + (n === 1 ? '' : 's') + ' arrived intact so far, in ' + inc.sink.where + '. The rest carries on by itself as soon as the two devices are connected again.', files: n ? inc.names.slice() : undefined, kept: inc.sink.kept };
+    return renderFiles();
+  }
   if (inc && F.link) F.link.send({ t: 'x-fail', id: inc.id, why: (e && e.message) || 'failed' }).catch(() => {});
   F.busy = false; fstatus('', 0, 0); toast((e && e.message) || 'Receiving did not finish.'); renderFiles();
 }
@@ -3366,7 +3385,7 @@ async function onFilesMsg(m) {
   if (m.t === 'x-hello') {       // the other side says who it is; on a link that was dialled by name we already know, and keep that
     if (typeof m.id === 'string' && /^[a-z0-9]{6,40}$/.test(m.id) && m.id !== ME && !link.peer) { link.peer = m.id; F.lastPeer = m.id; }
     if (link.peer === m.id && !link.peerName && typeof m.name === 'string') link.peerName = m.name.replace(/[\x00-\x1f]/g, '').slice(0, 40);
-    if (link.peer === m.id) rlGreet(link);
+    if (link.peer === m.id) { rlGreet(link); resumeSoon(link); }
     return renderFiles();
   }
   if (m.t === 'x-pair') { if (typeof m.secret === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(m.secret) && link.peer && ME > link.peer && rlRemember(link, m.secret)) link.send({ t: 'x-pair-ok' }).catch(() => {}); return renderFiles(); }
@@ -3382,12 +3401,21 @@ async function onFilesMsg(m) {
   if (m.t === 'x-offer') {
     if (F.busy || F.inc || F.offer) return link.send({ t: 'x-decline', id: m.id, why: 'busy' });
     if (!Array.isArray(m.files) || !m.files.length || m.files.length > 50000) return link.send({ t: 'x-decline', id: m.id, why: 'bad' });
+    const ri = F.resumeIn;
+    if (ri && typeof m.resume === 'string' && m.resume === ri.id && link.peer && link.peer === ri.peer) {      // the rest of a transfer this device already agreed to
+      F.resumeIn = null; F.busy = true; F.at = 'send'; F.result = null;
+      F.inc = { id: String(m.id), sealed: !!m.sealed, total: m.total > 0 ? m.total : 0, files: m.files.map(f => ({ path: Arc.safePath(f.path), size: f.size > 0 ? f.size : 0 })), sink: ri.sink, got: 0, acked: 0, names: ri.names, cur: null, first: ri.first };
+      renderFiles(); fstatus('Carrying on receiving…', 0, F.inc.total);
+      return link.send({ t: 'x-accept', id: m.id });
+    }
+    F.resumeIn = null;
     F.offer = { id: String(m.id), sealed: !!m.sealed, total: m.total > 0 ? m.total : 0, files: m.files.map(f => ({ path: Arc.safePath(f.path), size: f.size > 0 ? f.size : 0 })) };
     if (F.result && F.result.at === 'send') F.result = null; renderFiles(); if (!onSend()) toast('Another device wants to send you files. Open the Send tab.');
   }
   else if (m.t === 'x-accept' && out) out.accepted.resolve();
   else if (m.t === 'x-decline' && out) out.accepted.reject(new Error(m.why === 'busy' ? 'The other device is busy with another transfer.' : 'The other device declined the files.'));
   else if (m.t === 'x-ack' && out) out.acked = m.n;
+  else if (m.t === 'x-got' && out) out.got = Math.max(out.got, (m.i | 0) + 1);
   else if (m.t === 'x-ok' && out) out.finished.resolve();
   else if (m.t === 'x-fail') { const err = new Error('The other device stopped the transfer: ' + String(m.why || 'unknown reason')); if (out) { out.accepted.reject(err); out.finished.reject(err); } else if (inc) { F.inc = null; if (inc.cur) await inc.cur.w.abort(); F.busy = false; fstatus('', 0, 0); toast(err.message); renderFiles(); }
     else if (F.offer && F.offer.id === String(m.id)) { F.offer = null; toast('The other device withdrew its files.'); renderFiles(); } }
@@ -3399,11 +3427,12 @@ async function onFilesMsg(m) {
     await inc.cur.w.close();
     if ((await inc.cur.fp.done()) !== m.fp) throw new Error('"' + inc.cur.path + '" did not arrive intact. The transfer was stopped.');
     inc.names.push(inc.cur.path); inc.cur = null;
+    link.send({ t: 'x-got', id: inc.id, i: m.i }).catch(() => {});          // tells the sender this file never needs sending again
   }
   else if (m.t === 'x-done' && inc) {
     await link.send({ t: 'x-ok', id: inc.id });
     F.inc = null; F.busy = false; fstatus('', 0, 0);
-    F.result = { at: 'send', text: 'Received ' + inc.names.length + ' file' + (inc.names.length === 1 ? '' : 's') + ' into ' + inc.sink.where + '.' + (inc.sealed ? ' It is still encrypted: open it below with the passphrase the sender chose.' : ''), files: inc.names, kept: inc.sink.kept };
+    F.result = { at: 'send', text: 'Received ' + inc.names.length + ' file' + (inc.names.length === 1 ? '' : 's') + ' into ' + inc.sink.where + '.' + (inc.first ? ' The connection dropped part-way and the transfer carried on after reconnecting.' : '') + (inc.sealed ? ' It is still encrypted: open it below with the passphrase the sender chose.' : ''), files: inc.names, kept: inc.sink.kept };
     renderFiles(); if (!onSend()) { F.unseen = true; toast('Files received. Open the Send tab.'); }
   }
 }
@@ -3416,19 +3445,26 @@ async function acceptOffer() {
   await link.send({ t: 'x-accept', id: o.id });
 }
 function declineOffer() { const o = F.offer; F.offer = null; if (o && F.link) F.link.send({ t: 'x-decline', id: o.id }).catch(() => {}); renderFiles(); }
-async function sendPicked() {
+// A transfer cut off by a lost connection is not abandoned: the files that fully arrived are kept, and when the two devices
+// are connected again the rest carries on by itself. The file that was part-way through is sent again from its start.
+function resumeSoon(link) {
+  const re = F.retry; if (!re || !link.peer || link.peer !== re.peer || re.on === link || !F.picked.length || Date.now() - re.at > 3600e3) return;
+  re.on = link; setTimeout(() => { if (F.link === link && !F.busy && F.retry === re) sendPicked(true); }, 700);
+}
+async function sendPicked(auto) {
   const link = F.link; if (!link) return;
-  if (F.busy || F.offer) return toast('Finish or decline the current transfer first.');
+  if (F.busy || F.offer) return auto === true ? undefined : toast('Finish or decline the current transfer first.');
   if (!F.picked.length) return toast('Add some files first.');
-  let sources = F.picked.map(asSource), total = F.picked.reduce((n, p) => n + p.file.size, 0); const sealed = !!($('#f-sealed') && $('#f-sealed').checked), count = sources.length;
+  const re = F.retry && F.retry.peer && F.retry.peer === link.peer ? F.retry : null; if (!re) F.retry = null;
+  let sources = F.picked.map(asSource), total = F.picked.reduce((n, p) => n + p.file.size, 0); const sealed = re ? !!re.sealed : !!($('#f-sealed') && $('#f-sealed').checked), count = sources.length;
   if (sealed) {
-    const r = await newPassphrase('Send encrypted', 'The files are sealed into one encrypted file before they leave this device, and arrive still encrypted.'); if (!r) return;
+    const r = re ? re.sealed : await newPassphrase('Send encrypted', 'The files are sealed into one encrypted file before they leave this device, and arrive still encrypted.'); if (!r) return; var sealedWith = r;
     const inner = sources; sources = [{ path: 'files-' + new Date().toISOString().slice(0, 10) + '.vnfiles', size: 0, stream: () => Arc.seal(inner, r.pass, { compress: r.compress }) }]; total = 0;
   }
-  const out = F.out = { id: VN.uuid().slice(0, 8), accepted: defer(), finished: defer(), sent: 0, acked: 0 };
-  F.busy = true; F.at = 'send'; F.result = null; renderFiles(); fstatus('Waiting for the other device to accept…', 0, 0);
+  const out = F.out = { id: VN.uuid().slice(0, 8), accepted: defer(), finished: defer(), sent: 0, acked: 0, got: 0 };
+  F.busy = true; F.at = 'send'; F.result = null; renderFiles(); fstatus(re ? 'Carrying on with the transfer…' : 'Waiting for the other device to accept…', 0, 0);
   try {
-    await link.send({ t: 'x-offer', id: out.id, sealed, total, files: sources.map(x => ({ path: x.path, size: x.size })) });
+    await link.send({ t: 'x-offer', id: out.id, sealed, total, resume: re ? re.id : undefined, files: sources.map(x => ({ path: x.path, size: x.size })) });
     await out.accepted.promise;
     for (let i = 0; i < sources.length; i++) {
       await link.send({ t: 'x-file', id: out.id, i });
@@ -3445,10 +3481,16 @@ async function sendPicked() {
     await link.send({ t: 'x-done', id: out.id });
     fstatus('Waiting for the other device to confirm…', out.sent, total);
     await out.finished.promise;
-    F.result = { at: 'send', text: 'Sent ' + count + ' file' + (count > 1 ? 's' : '') + (sealed ? ', encrypted,' : '') + ' and the other device confirmed ' + (sealed ? 'it' : 'each one') + ' arrived intact.' }; F.picked = [];
+    const all = re ? re.total : count;
+    F.result = { at: 'send', text: 'Sent ' + all + ' file' + (all > 1 ? 's' : '') + (sealed ? ', encrypted,' : '') + ' and the other device confirmed ' + (sealed ? 'it' : 'each one') + ' arrived intact.' + (re ? ' The connection dropped part-way and the transfer carried on after reconnecting.' : '') }; F.picked = []; F.retry = null;
   } catch (e) {
     if (link.open) link.send({ t: 'x-fail', id: out.id, why: (e && e.message) || 'failed' }).catch(() => {});
-    toast((e && e.message) || 'Sending did not finish.');
+    if (!link.open && F.dropped) {          // the connection went, nobody cancelled: keep what is left and carry on when it is back
+      const done = sealed ? 0 : out.got, allCount = re ? re.total : count, before = re ? re.done : 0;
+      if (!sealed) F.picked = F.picked.slice(done);
+      F.retry = { peer: link.peer || null, id: out.id, sealed: sealed ? sealedWith : null, total: allCount, done: before + done, at: Date.now(), on: null };
+      F.result = { at: 'send', paused: true, text: 'The connection was lost part-way. ' + (before + done) + ' of ' + allCount + ' file' + (allCount > 1 ? 's' : '') + ' arrived intact. ' + (link.peer ? 'The rest carries on by itself as soon as the two devices are connected again.' : 'Connect again and press Send to carry on with the rest.') };
+    } else { F.retry = null; toast((e && e.message) || 'Sending did not finish.'); }
   }
   F.out = null; F.busy = false; fstatus('', 0, 0); renderFiles();
 }
