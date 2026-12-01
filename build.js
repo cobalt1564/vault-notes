@@ -13,3 +13,23 @@ if (/<\/script/i.test(qr) || !src.includes('/*__QR__*/')) throw new Error('qr bu
 if (!src.includes('/*__MODULES__*/')) throw new Error('modules placeholder missing');
 fs.writeFileSync(path.join(dir, 'index.html'), src.replace('/*__CORE__*/', () => core).replace('/*__ARGON__*/', () => argon).replace('/*__MODULES__*/', () => more).replace('/*__QR__*/', () => qr));
 console.log('built index.html', fs.statSync(path.join(dir, 'index.html')).size, 'bytes');
+
+// ---- browser extension: same code, but scripts must be separate files ----
+const ext = path.join(dir, 'extension');
+fs.rmSync(ext, { recursive: true, force: true }); fs.mkdirSync(path.join(ext, 'icons'), { recursive: true });
+const blocks = [...src.matchAll(/<script>\n?([\s\S]*?)<\/script>/g)];
+if (blocks.length !== 5) throw new Error('expected 5 script blocks, found ' + blocks.length);
+const names = ['core.js', 'qr.js', 'modules.js', 'argon.js', 'app.js'];
+const bodies = [core, qr, more, argon, blocks[4][1]];
+let page = src, i = 0;
+page = page.replace(/<script>\n?[\s\S]*?<\/script>/g, () => '<script src="' + names[i++] + '"></script>');
+names.forEach((n, k) => fs.writeFileSync(path.join(ext, n), bodies[k]));
+fs.writeFileSync(path.join(ext, 'app.html'), page);
+fs.writeFileSync(path.join(ext, 'popup.html'), page.replace('<html lang="en">', '<html lang="en" data-popup>'));
+for (const f of ['manifest.json', 'background.js']) fs.copyFileSync(path.join(dir, 'extension-src', f), path.join(ext, f));
+for (const f of fs.readdirSync(path.join(dir, 'extension-src', 'icons'))) fs.copyFileSync(path.join(dir, 'extension-src', 'icons', f), path.join(ext, 'icons', f));
+const ver = (blocks[4][1].match(/APP_VERSION = '([^']+)'/) || [])[1];
+const man = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8'));
+if (man.version !== ver) throw new Error('manifest version ' + man.version + ' does not match app version ' + ver);
+if (/<script>(?!<)/.test(page.replace(/<script src="[^"]+"><\/script>/g, ''))) throw new Error('an inline script is left in the extension page');
+console.log('built extension/', fs.readdirSync(ext).join(' '));

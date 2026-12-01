@@ -137,6 +137,7 @@ details>.stack{margin-top:.7rem}
   .meta{grid-template-columns:1fr}
 }
 @media (max-width:520px){.vault{grid-template-columns:1fr}.vault>.row{justify-content:flex-end}}
+html[data-popup],html[data-popup] body{width:400px;height:600px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -160,7 +161,13 @@ details>.stack{margin-top:.7rem}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.7.0';
+// When packaged as a browser extension the same code runs from the extension's own pages.
+const EXT = typeof chrome !== 'undefined' && !!(chrome.runtime && chrome.runtime.id);
+const POPUP = EXT && document.documentElement.hasAttribute('data-popup');
+const openTab = () => { try { chrome.tabs.create({ url: chrome.runtime.getURL('app.html') }); } catch (e) {} };
+// the small popup closes whenever another window takes focus, so anything that opens a file chooser, camera or sign-in page moves to a tab
+function needsTab(what) { if (!POPUP) return false; toast(what + ' opens in the full view.'); setTimeout(openTab, 700); return true; }
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -292,7 +299,7 @@ const Store = (() => {
 const BIO_LABEL = { 'bio': 'Biometrics', 'bio+pin': 'Biometrics + PIN', 'bio+pass': 'Biometrics + passphrase' };
 const Bio = {
   // passkeys only exist for web addresses: not for a file saved on the device, and not inside an embedded preview
-  where() { return window.self !== window.top ? 'preview' : (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname)) ? 'web' : 'file'; },
+  where() { return EXT ? 'extension' : window.self !== window.top ? 'preview' : (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname)) ? 'web' : 'file'; },
   async available() {
     if (Bio.where() !== 'web') return false;
     try { return !!(window.PublicKeyCredential && navigator.credentials && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); } catch (e) { return false; }
@@ -452,9 +459,11 @@ async function enterVault(vault, session, sk) {
   await loadNotes(true); S.view = 'app'; render();
   queueSync(300);
   if (S.pendingPeer && S.pendingPeer.vaultId === vault.id) { const p = S.pendingPeer; S.pendingPeer = null; runPeer(p.link, p.hello); }
+  Keep.save();
 }
 async function lock(opts = {}) {
   if (S.session) await saveCurrent();
+  await Keep.clear();
   $('#modal-root').replaceChildren();
   clearTimeout(S.syncTimer); S.dbx = null;
   VN.closeSession(S.session); S.session = null; S.sk = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
@@ -530,9 +539,10 @@ function viewPicker() {
       h('p', { class: 'muted', text: 'A vault is a locked container with its own passphrase and Secret Key. Most people start with one for everyday notes.' })),
     h('div', { class: 'row' },
       h('button', { class: 'btn primary', id: 'new-vault', onclick: () => { S.view = 'create'; render(); } }, 'Create a vault'),
-      h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Import package'),
+      h('button', { class: 'btn', onclick: () => { if (!needsTab('Importing a package')) fileIn.click(); } }, 'Import package'),
       h('button', { class: 'btn', id: 'add-dropbox', onclick: addFromDropbox }, 'Add from Dropbox'),
       h('button', { class: 'btn', id: 'add-peer', onclick: receiveVault }, 'Receive from another device'),
+      POPUP && h('button', { class: 'btn', id: 'full-view', onclick: openTab }, 'Open full view'),
       S.vaults.length > 1 && h('button', { class: 'btn', onclick: () => exportVaults(S.vaults) }, 'Export all vaults')),
     fileIn,
     h('p', { class: 'small muted', text: 'A browser can clear stored data. Save a backup package regularly and keep each vault\'s recovery sheet somewhere safe.' }),
@@ -662,6 +672,7 @@ function viewApp() {
       h('button', { class: 'btn primary', id: 'new-note', onclick: newNote }, 'New note'),
       h('button', { class: 'btn small', id: 'sync-btn', hidden: true, title: 'Sync now', onclick: () => syncNow(true) }, 'Sync'),
       h('button', { class: 'btn', id: 'settings', onclick: openSettings }, 'Settings'),
+      POPUP && h('button', { class: 'btn small', id: 'full-view', title: 'Open in a tab', onclick: openTab }, 'Full view'),
       h('button', { class: 'btn', id: 'lock', onclick: () => lock() }, 'Lock')),
     h('div', { class: 'panes' }, h('nav', { class: 'nav', id: 'nav', 'aria-label': 'Folders and tags' }), h('div', { class: 'list', id: 'list' }), h('section', { class: 'editor', id: 'editor' })));
 }
@@ -784,7 +795,7 @@ function renderAtts(n) {
     }
     await saveCurrent(); if ($('#ed-atts')) $('#ed-atts').replaceWith(renderAtts(n));
   } });
-  box.append(h('div', { style: 'margin-top:.4rem' }, h('button', { class: 'btn small', onclick: () => input.click() }, 'Add files or photos'), input));
+  box.append(h('div', { style: 'margin-top:.4rem' }, h('button', { class: 'btn small', onclick: () => { if (!needsTab('Adding files')) input.click(); } }, 'Add files or photos'), input));
   return box;
 }
 function renderEditor() {
@@ -957,6 +968,7 @@ async function openSettings() {
   if (act === 'bio') {
     if (!await Bio.available()) return modal('Biometric unlock is not available here', close => h('div', { class: 'stack' },
       h('p', { id: 'bio-why', text: Bio.where() === 'file' ? 'This copy of the app is running from a file saved on the device. Face and fingerprint unlock work through a passkey, and a device can only attach a passkey to a web address, so it cannot be set up here.'
+        : Bio.where() === 'extension' ? 'Face and fingerprint unlock are not available in the browser extension yet. While Chrome stays open, the vault stays unlocked for your auto-lock time, so you are not asked for the passphrase on every click.'
         : Bio.where() === 'preview' ? 'This copy is running inside a preview, where passkeys are switched off. Face and fingerprint unlock work through a passkey, so it cannot be set up here.'
         : 'This browser or device does not offer a built-in face, fingerprint or screen-lock check to web pages.' }),
       h('p', { class: 'muted', text: 'The passphrase and the quick-lock PIN work as normal. Biometric unlock becomes available when the same file is opened from an https address.' }),
@@ -1080,6 +1092,30 @@ async function removeFromPicker(v) {
   S.vaults = await Store.vaults(); render(); toast('"' + v.name + '" was deleted from this device.');
 }
 
+// ---------- extension only: stay unlocked between openings ----------
+// The unlocked key is held in the browser's session storage for extensions, which lives in memory only,
+// is never written to disk, and is cleared when the auto-lock time passes or the browser closes.
+const Keep = {
+  last: 0,
+  async save() {
+    if (!EXT || !S.session) return;
+    const until = Date.now() + ((S.vault.settings && S.vault.settings.autoLock) || 5) * 60e3;
+    try { await chrome.storage.session.set({ vn: { vaultId: S.vault.id, mk: VN.b64(S.session.mk), sk: S.sk, until } }); chrome.alarms.create('vn-lock', { when: until + 1000 }); Keep.last = Date.now(); } catch (e) {}
+  },
+  async clear() { if (!EXT) return; try { await chrome.storage.session.remove('vn'); await chrome.alarms.clear('vn-lock'); } catch (e) {} },
+  async resume() {
+    if (!EXT) return false;
+    try {
+      const { vn } = await chrome.storage.session.get('vn');
+      if (!vn) return false;
+      const v = S.vaults.find(x => x.id === vn.vaultId);
+      if (!v || vn.until < Date.now()) { await Keep.clear(); return false; }
+      await enterVault(v, await VN.resumeSession(v.id, VN.unb64(vn.mk)), vn.sk);
+      return true;
+    } catch (e) { await Keep.clear(); return false; }
+  },
+};
+
 // ---------- sync ----------
 function showSync() {
   const b = $('#sync-btn'); if (!b || !S.vault) return;
@@ -1176,6 +1212,7 @@ function dropboxSignIn(suggestedKey) {
   });
 }
 async function connectDropbox(v) {
+  if (needsTab('Connecting Dropbox')) return;
   const r = await dropboxSignIn(v.dropboxKey); if (!r) return;
   v.sync = { ...(v.sync || {}), dropbox: { appKey: r.appKey, tok: await VN.sealLocal(S.session, 'dropbox', r.refresh), last: 0, err: '' } };
   v.dropboxKey = r.appKey; await Store.putVault(v);
@@ -1184,6 +1221,7 @@ async function connectDropbox(v) {
 }
 // From the first screen: bring a vault that already syncs to Dropbox onto this device.
 async function addFromDropbox() {
+  if (needsTab('Connecting Dropbox')) return;
   const r = await dropboxSignIn(); if (!r) return;
   const client = Dropbox.client(r.appKey, r.refresh, r.first);
   let found = [];
@@ -1219,6 +1257,7 @@ function drawQR(canvas, text) {
 function decodeQR(img) { const fn = (typeof jsQR === 'function') ? jsQR : jsQR.default; const r = fn(img.data, img.width, img.height); return r ? r.data : null; }
 // Walks two devices through exchanging pairing codes. Resolves to an open link, or undefined if cancelled.
 function pairDialog() {
+  if (needsTab('Pairing devices')) return Promise.resolve(undefined);
   if (!Peer.supported()) { toast('This browser cannot make direct connections to other devices.'); return Promise.resolve(undefined); }
   let cleanup = [];
   const stopAll = () => { for (const f of cleanup.splice(0)) { try { f(); } catch (e) {} } };
@@ -1318,8 +1357,9 @@ addEventListener('online', () => queueSync(500));
 setInterval(() => { if (S.session && !document.hidden) queueSync(0); }, 60000);
 setInterval(() => {
   if (S.session && Date.now() - S.lastActive > ((S.vault.settings && S.vault.settings.autoLock) || 5) * 60e3) lock({ reason: 'Locked after a period of no activity.' });
+  else if (S.session && S.lastActive > Keep.last && Date.now() - Keep.last > 15000) Keep.save();      // activity pushes the extension's auto-lock time back
 }, 5000);
-(async () => { S.argon = await initArgon(); S.durable = await Store.init(); S.vaults = await Store.vaults(); render(); })();
+(async () => { S.argon = await initArgon(); S.durable = await Store.init(); S.vaults = await Store.vaults(); if (!(await Keep.resume())) render(); })();
 </script>
 </body>
 </html>
