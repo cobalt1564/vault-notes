@@ -80,6 +80,8 @@ const VN = (() => {
       { name: 'HKDF', hash: 'SHA-512', salt: header.kdf.salt, info: enc.encode('vaultnotes/v1/kek/' + vaultId) },
       hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   }
+  const boxOut = b => ({ iv: b64(b.iv), ct: b64(b.ct) });
+  const boxIn = b => ({ iv: unb64(b.iv), ct: unb64(b.ct) });
   async function gcmEnc(key, data, aad) {
     const iv = rand(12);
     const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, data));
@@ -93,7 +95,10 @@ const VN = (() => {
     const wrapKey = await subtle.deriveKey(
       { name: 'HKDF', hash: 'SHA-512', salt: new Uint8Array(32), info: enc.encode('vaultnotes/v1/wrap/' + vaultId) },
       hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-    return { vaultId, mk, wrapKey };
+    const macKey = await subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-512', salt: new Uint8Array(32), info: enc.encode('vaultnotes/v1/sync/' + vaultId) },
+      hk, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign', 'verify']);
+    return { vaultId, mk, wrapKey, macKey };
   }
   async function makeHeader(vaultId, pass, skBytes, mk, kdf) {
     const header = { v: 1, kdf: { ...(kdf || defaultKdf()), salt: rand(16) } };
@@ -201,35 +206,81 @@ const VN = (() => {
     catch (e) { throw new Error('The biometric key did not release the Secret Key.'); }
   }
 
+  // ---- sync metadata: every item carries a change stamp (mt, dv) signed with a key only vault holders have,
+  //      so a storage service cannot forge deletions or roll a note back to older contents ----
+  async function itemMsg(rec) {
+    let digest = 'tomb:' + (rec.was || '');
+    if (rec.type !== 'tomb') digest = b64(new Uint8Array(await subtle.digest('SHA-256', concat(rec.wk.iv, rec.wk.ct, rec.iv, rec.ct))));
+    return enc.encode([rec.id, rec.type, rec.ref || '', rec.mt, rec.dv, digest].join('|'));
+  }
+  async function signItem(session, rec) { return new Uint8Array(await subtle.sign('HMAC', session.macKey, await itemMsg(rec))); }
+  async function verifyItem(session, rec) {
+    try { return !!rec.sig && rec.mt > 0 && await subtle.verify('HMAC', session.macKey, rec.sig, await itemMsg(rec)); } catch (e) { return false; }
+  }
+  const headerOut = h => ({ v: h.v, kdf: { ...kdfParams(h.kdf), salt: b64(h.kdf.salt) }, mk: boxOut(h.mk) });
+  const headerIn = h => ({ v: h.v, kdf: { ...h.kdf, salt: unb64(h.kdf.salt) }, mk: boxIn(h.mk) });
+  const metaMsg = (v, m) => enc.encode(['meta', v.id, v.name, v.hint || '', m.mt, m.dv, JSON.stringify(headerOut(v.header))].join('|'));
+  async function signMeta(session, vault, mt, dv) {
+    const m = { mt, dv }; m.sig = new Uint8Array(await subtle.sign('HMAC', session.macKey, metaMsg(vault, m))); return m;
+  }
+  async function verifyMeta(session, vault) {
+    try { return !!(vault.meta && vault.meta.sig) && await subtle.verify('HMAC', session.macKey, vault.meta.sig, metaMsg(vault, vault.meta)); } catch (e) { return false; }
+  }
+  const metaOut = v => ({ name: v.name, hint: v.hint || '', created: v.created, header: headerOut(v.header), mt: v.meta.mt, dv: v.meta.dv, sig: b64(v.meta.sig) });
+  const metaIn = (id, o) => ({ id, name: String(o.name || '').slice(0, 60), hint: String(o.hint || '').slice(0, 120), created: o.created, header: headerIn(o.header), meta: { mt: o.mt, dv: o.dv, sig: unb64(o.sig) } });
+  // a stable id for the copy kept when two devices changed the same note, so every device files it under the same id
+  async function conflictId(noteId, mt, dv) {
+    const hx = [...new Uint8Array(await subtle.digest('SHA-256', enc.encode('conflict|' + noteId + '|' + mt + '|' + dv)))].map(x => x.toString(16).padStart(2, '0')).join('');
+    return 'c' + hx.slice(0, 31);
+  }
+  // small secrets kept only on this device (for example a sync service token), encrypted under the vault key
+  const sealLocal = (session, label, text) => gcmEnc(session.wrapKey, enc.encode(text), 'local|' + label + '|' + session.vaultId);
+  const openLocal = async (session, label, box) => dec.decode(await gcmDec(session.wrapKey, box, 'local|' + label + '|' + session.vaultId));
+
+  // items as JSON (binary as base64). noCt leaves the ciphertext out, for files stored separately.
+  function itemOut(r, noCt) {
+    const o = { id: r.id, type: r.type, ref: r.ref || '' };
+    if (r.mt !== undefined) { o.mt = r.mt; o.dv = r.dv; if (r.sig) o.sig = b64(r.sig); }
+    if (r.type === 'tomb') { o.was = r.was || ''; return o; }
+    o.wk = boxOut(r.wk); o.iv = b64(r.iv);
+    if (noCt) o.n = r.ct ? r.ct.length : r.n; else o.ct = b64(r.ct);
+    return o;
+  }
+  function itemIn(o, vaultId) {
+    const r = { id: String(o.id), vaultId, type: o.type, ref: o.ref || '' };
+    if (o.mt !== undefined) { r.mt = o.mt; r.dv = String(o.dv); if (o.sig) r.sig = unb64(o.sig); }
+    if (o.type === 'tomb') { r.was = o.was || ''; return r; }
+    if (!['note', 'ver', 'blob'].includes(o.type)) throw new Error('Unknown item type in the data.');
+    r.wk = boxIn(o.wk); r.iv = unb64(o.iv);
+    if (o.ct !== undefined) r.ct = unb64(o.ct); else r.n = o.n;
+    return r;
+  }
+
   // ---- migration package: ciphertext only, never the Secret Key ----
-  const boxOut = b => ({ iv: b64(b.iv), ct: b64(b.ct) });
-  const boxIn = b => ({ iv: unb64(b.iv), ct: unb64(b.ct) });
   function packVault(vault, items) {
-    const h = vault.header;
-    return {
-      id: vault.id, name: vault.name, created: vault.created, hint: vault.hint || '',
-      header: { v: h.v, kdf: { ...kdfParams(h.kdf), salt: b64(h.kdf.salt) }, mk: boxOut(h.mk) },
-      items: items.map(r => ({ id: r.id, type: r.type, ref: r.ref || '', wk: boxOut(r.wk), iv: b64(r.iv), ct: b64(r.ct) })),
-    };
+    const p = { id: vault.id, name: vault.name, created: vault.created, hint: vault.hint || '', header: headerOut(vault.header), items: items.map(r => itemOut(r)) };
+    if (vault.meta && vault.meta.sig) p.meta = { mt: vault.meta.mt, dv: vault.meta.dv, sig: b64(vault.meta.sig) };
+    return p;
   }
   function makePackage(packed) {
-    return JSON.stringify({ format: FORMAT, v: 1, exported: new Date().toISOString(), vaults: packed });
+    return JSON.stringify({ format: FORMAT, v: 2, exported: new Date().toISOString(), vaults: packed });
   }
   function readPackage(text) {
     let p;
     try { p = JSON.parse(text); } catch (e) { throw new Error('That file is not a Vault Notes package.'); }
     if (!p || p.format !== FORMAT) throw new Error('That file is not a Vault Notes package.');
-    if (p.v !== 1) throw new Error('That package was made by a newer version of the app.');
+    if (p.v !== 1 && p.v !== 2) throw new Error('That package was made by a newer version of the app.');
     return p.vaults.map(v => ({
       vault: {
-        id: v.id, name: v.name, created: v.created, hint: typeof v.hint === 'string' ? v.hint.slice(0, 120) : '',
-        header: { v: v.header.v, kdf: { ...v.header.kdf, salt: unb64(v.header.kdf.salt) }, mk: boxIn(v.header.mk) },
+        id: v.id, name: v.name, created: v.created, hint: typeof v.hint === 'string' ? v.hint.slice(0, 120) : '', header: headerIn(v.header),
+        ...(v.meta ? { meta: { mt: v.meta.mt, dv: v.meta.dv, sig: unb64(v.meta.sig) } } : {}),
       },
-      items: v.items.map(r => ({ id: r.id, vaultId: v.id, type: r.type, ref: r.ref || '', wk: boxIn(r.wk), iv: unb64(r.iv), ct: unb64(r.ct) })),
+      items: v.items.map(r => itemIn(r, v.id)),
     }));
   }
 
   return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
-    sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage };
+    sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage,
+    signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
 })();
 if (typeof module !== 'undefined') module.exports = VN;

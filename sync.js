@@ -1,0 +1,199 @@
+// Vault Notes sync engine. Tracks changes, carries deletions, and merges two copies of a vault.
+// It never sees plaintext except to keep a history copy when two devices changed the same note.
+//
+// ctx   = { store, vault, session, device, saveVault() }
+// store = the app's Store interface (get, put, putMany, manifest, ids, items)
+const Sync = (() => {
+  let clock = 0;
+  const tick = () => (clock = Math.max(Date.now(), clock + 1));
+  const seen = mt => { if (mt > clock) clock = mt; };
+  const keyOf = r => r.mt + ':' + r.dv;
+  const newer = (a, b) => a.mt !== b.mt ? a.mt > b.mt : String(a.dv) > String(b.dv);
+  const SEG_LIMIT = 30, SEG_BYTES = 4 * 1024 * 1024;
+
+  // ---- local writes: every stored item gets a signed change stamp ----
+  async function put(ctx, rec) {
+    rec.vaultId = ctx.vault.id; rec.mt = tick(); rec.dv = ctx.device;
+    rec.sig = await VN.signItem(ctx.session, rec);
+    await ctx.store.put(rec);
+    return rec;
+  }
+  // a deletion leaves a small signed marker, so other copies delete the item too instead of sending it back
+  async function tomb(ctx, ids) {
+    const out = [];
+    for (const id of ids) {
+      const old = await ctx.store.get(id);
+      if (!old || old.type === 'tomb') continue;
+      const t = { id, vaultId: ctx.vault.id, type: 'tomb', was: old.type, ref: '', mt: tick(), dv: ctx.device };
+      t.sig = await VN.signItem(ctx.session, t);
+      out.push(t);
+    }
+    if (out.length) await ctx.store.putMany(out);
+    return out.length;
+  }
+  async function touchMeta(ctx) {
+    ctx.vault.meta = await VN.signMeta(ctx.session, ctx.vault, tick(), ctx.device);
+    await ctx.saveVault();
+  }
+  // Items written before sync existed get a stamp derived from their own contents, so every device
+  // that holds the same old item gives it the same stamp. Adds fields only; never rewrites contents.
+  async function migrate(ctx) {
+    const v = ctx.vault;
+    if (v.fmt === 2 && v.meta) return 0;
+    let n = 0;
+    for (const type of ['note', 'ver', 'blob']) {
+      for (const id of await ctx.store.ids(v.id, type)) {
+        const r = await ctx.store.get(id);
+        if (!r || r.mt !== undefined) continue;
+        let mt = 1;
+        try {
+          if (type === 'note') mt = (await VN.openJSON(ctx.session, r)).updated || 1;
+          else if (type === 'ver') mt = (await VN.openJSON(ctx.session, r)).at || 1;
+        } catch (e) { continue; }                  // unreadable items are left exactly as they are
+        r.mt = mt; r.dv = '0'; r.sig = await VN.signItem(ctx.session, r);
+        await ctx.store.put(r); n++;
+      }
+    }
+    if (!v.meta) v.meta = await VN.signMeta(ctx.session, v, v.created || 1, '0');
+    v.fmt = 2; await ctx.saveVault();
+    return n;
+  }
+
+  // ---- merging another copy into this one ----
+  // entries: the other copy's items (stamps, and contents where already in hand).
+  // fetchFull(entry) returns the complete item for an entry whose contents are held elsewhere.
+  async function mergeRemote(ctx, rmeta, entries, baseKey, fetchFull) {
+    const { store, vault, session } = ctx;
+    const base = (vault.sync && vault.sync.base && vault.sync.base[baseKey]) || null;
+    const stats = { pulled: 0, removed: 0, conflicts: 0, rejected: 0, pushed: 0, metaChanged: false, changedIds: [] };
+    const lm = new Map((await store.manifest(vault.id)).map(m => [m.id, m]));
+    const keepConflict = async rec => {
+      if (!rec || rec.type !== 'note') return;
+      let obj; try { obj = await VN.openJSON(session, rec); } catch (e) { return; }
+      const id = await VN.conflictId(rec.id, rec.mt, rec.dv);
+      if (lm.has(id) || await store.get(id)) return;
+      const ver = await put(ctx, { id, type: 'ver', ref: rec.id, ...(await VN.sealJSON(session, id, 'ver', { at: rec.mt, note: obj, conflict: true })) });
+      lm.set(id, ver); stats.conflicts++;
+    };
+    for (const r of entries) {
+      if (!(r.mt > 0) || !r.dv || !r.sig) { stats.rejected++; continue; }
+      const l = lm.get(r.id);
+      if (l && l.mt === r.mt && String(l.dv) === String(r.dv)) continue;
+      const localChanged = !!l && (!base || base[r.id] !== keyOf(l)), remoteChanged = !base || base[r.id] !== keyOf(r);
+      const remoteWins = !l || newer(r, l);
+      const clash = !!l && l.type === 'note' && r.type === 'note' && localChanged && remoteChanged;
+      if (!remoteWins && !clash) continue;
+      const full = r.type === 'tomb' || r.ct ? r : await fetchFull(r);
+      if (!full || full.mt !== r.mt || String(full.dv) !== String(r.dv) || !(await VN.verifyItem(session, full))) { stats.rejected++; continue; }
+      seen(r.mt);
+      if (!remoteWins) { await keepConflict(full); continue; }
+      if (clash) await keepConflict(await store.get(r.id));
+      const { n, seg, ...clean } = full;
+      await store.put(clean); lm.set(r.id, clean);
+      stats.pulled++; stats.changedIds.push(r.id); if (r.type === 'tomb') stats.removed++;
+    }
+    if (rmeta && rmeta.meta && rmeta.meta.sig && (!vault.meta || newer(rmeta.meta, vault.meta))) {
+      const cand = { ...vault, name: rmeta.name, hint: rmeta.hint, header: rmeta.header, meta: rmeta.meta };
+      if (await VN.verifyMeta(session, cand)) {
+        vault.name = cand.name; vault.hint = cand.hint; vault.header = cand.header; vault.meta = cand.meta;
+        seen(cand.meta.mt); stats.metaChanged = true; await ctx.saveVault();
+      } else stats.rejected++;
+    }
+    return stats;
+  }
+  async function recordBase(ctx, baseKey) {
+    const v = ctx.vault;
+    v.sync = v.sync || {}; v.sync.base = v.sync.base || {};
+    v.sync.base[baseKey] = Object.fromEntries((await ctx.store.manifest(v.id)).map(m => [m.id, keyOf(m)]));
+    await ctx.saveVault();
+  }
+
+  // ---- syncing with a folder of files (Dropbox and similar) ----
+  // remote = { readIndex() -> {index, rev}, writeIndex(index, rev) -> bool, getFile(name), putFile(name, bytes), delFile(name) }
+  // Layout: index.json lists every item's stamp. Notes and versions travel in batched "segment" files,
+  // attachments as one file each, so a small change uploads a small file.
+  async function runFiles(ctx, remote, baseKey) {
+    const { store, vault } = ctx, te = new TextEncoder(), td = new TextDecoder();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const { index, rev } = await remote.readIndex();
+      if (index && (index.format !== 'vaultnotes-sync' || index.vaultId !== vault.id)) throw new Error('The sync folder holds something other than this vault.');
+      if (index && index.v !== 1) throw new Error('The sync folder was written by a newer version of the app.');
+      const ritems = index ? index.items : [];
+      const segs = new Map();
+      const fetchFull = async e => {
+        if (e.type === 'blob') { const ct = await remote.getFile('blob/' + e.id); return ct ? { ...e, ct } : null; }
+        if (!segs.has(e.seg)) {
+          const b = await remote.getFile('seg/' + e.seg);
+          segs.set(e.seg, b ? new Map(JSON.parse(td.decode(b)).items.map(o => [o.id, o])) : new Map());
+        }
+        const o = segs.get(e.seg).get(e.id);
+        return o ? VN.itemIn(o, vault.id) : null;
+      };
+      const entries = ritems.map(o => (o.type === 'note' || o.type === 'ver')
+        ? { id: String(o.id), vaultId: vault.id, type: o.type, ref: o.ref || '', mt: o.mt, dv: String(o.dv), sig: VN.unb64(o.sig || ''), seg: o.seg }
+        : VN.itemIn(o, vault.id));
+      const stats = await mergeRemote(ctx, index && index.meta ? VN.metaIn(vault.id, index.meta) : null, entries, baseKey, fetchFull);
+
+      const rmap = new Map(ritems.map(o => [o.id, o]));
+      const manifest = await store.manifest(vault.id);
+      let out = [], fresh = [], pushed = 0;
+      for (const m of manifest) {
+        const ro = rmap.get(m.id); rmap.delete(m.id);
+        if (ro && ro.mt === m.mt && String(ro.dv) === String(m.dv)) { out.push(ro); continue; }
+        const rec = await store.get(m.id); if (!rec) continue;
+        pushed++;
+        if (rec.type === 'tomb') { out.push(VN.itemOut(rec)); if (rec.was === 'blob' && ro) Promise.resolve(remote.delFile('blob/' + rec.id)).catch(() => {}); }
+        else if (rec.type === 'blob') { await remote.putFile('blob/' + rec.id, rec.ct); out.push(VN.itemOut(rec, true)); }
+        else fresh.push(rec);
+      }
+      for (const ro of rmap.values()) out.push(ro);       // entries this device could not verify stay as they were
+      // tidy up when too many segment files have built up: rewrite everything held here into fresh ones
+      const have = new Set(manifest.map(m => m.id));
+      if (new Set(out.map(o => o.seg).filter(Boolean)).size > SEG_LIMIT) {
+        const keep = [];
+        for (const o of out) {
+          if (o.seg && have.has(o.id)) { const rec = await store.get(o.id); if (rec && rec.ct) { fresh.push(rec); continue; } }
+          keep.push(o);
+        }
+        out = keep; pushed++;
+      }
+      let batch = [], size = 0;
+      const flush = async () => {
+        if (!batch.length) return;
+        const name = Date.now().toString(36) + '-' + VN.uuid().slice(0, 8) + '.json';
+        await remote.putFile('seg/' + name, te.encode(JSON.stringify({ items: batch.map(r => VN.itemOut(r)) })));
+        for (const r of batch) out.push({ id: r.id, type: r.type, ref: r.ref || '', mt: r.mt, dv: r.dv, sig: VN.b64(r.sig), seg: name });
+        batch = []; size = 0;
+      };
+      for (const r of fresh) { batch.push(r); size += r.ct.length; if (size > SEG_BYTES) await flush(); }
+      await flush();
+
+      const metaSame = !!(index && index.meta && vault.meta) && index.meta.mt === vault.meta.mt && String(index.meta.dv) === String(vault.meta.dv);
+      if (index && !pushed && metaSame) { await recordBase(ctx, baseKey); return stats; }
+      const next = { format: 'vaultnotes-sync', v: 1, vaultId: vault.id, meta: VN.metaOut(vault), items: out };
+      if (!(await remote.writeIndex(next, rev))) continue;            // another device wrote first: merge again
+      const live = new Set(out.map(o => o.seg).filter(Boolean)), gone = new Set();
+      for (const o of ritems) if (o.seg && !live.has(o.seg) && !gone.has(o.seg)) { gone.add(o.seg); Promise.resolve(remote.delFile('seg/' + o.seg)).catch(() => {}); }
+      await recordBase(ctx, baseKey);
+      stats.pushed = pushed;
+      return stats;
+    }
+    throw new Error('Sync kept colliding with another device. It will try again shortly.');
+  }
+
+  // ---- importing a package while locked: the newer stamp wins, older packages without stamps overwrite ----
+  async function importItems(store, vaultId, items) {
+    const lm = new Map((await store.manifest(vaultId)).map(m => [m.id, m]));
+    const take = [];
+    for (const r of items) {
+      const l = lm.get(r.id);
+      if (r.mt === undefined) { if (!l) take.push(r); continue; }       // never let an unstamped copy replace a stamped one
+      if (!l || newer(r, l)) take.push(r);
+    }
+    if (take.length) await store.putMany(take);
+    return take.length;
+  }
+
+  return { put, tomb, touchMeta, migrate, mergeRemote, recordBase, runFiles, importItems, keyOf, newer, tick };
+})();
+if (typeof module !== 'undefined') module.exports = Sync;
