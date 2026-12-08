@@ -65,5 +65,37 @@ const K = n => n.toString(16).padStart(48, 'a');
   assert.strictEqual((await call({ put: [{ k: K(5), v: 'alt names', ttl: 30 }], get: [K(5)] }, { ip: '7.7.7.7' })).status, 200, 'the older setting names work too');
   process.env.ALLOW_ORIGIN = 'https://a.example, https://b.example'; assert.strictEqual((await call({ get: [K(5)] }, { origin: 'https://b.example', ip: '6.6.6.6' })).status, 200); assert.strictEqual((await call({ get: [K(5)] }, { ip: '6.6.6.6' })).status, 403);
 
+  // ---- the Cloudflare version: the same service, with notes in a Durable Object's database ----
+  // The storage logic runs here against a real SQL engine (Node's SQLite), behind the same exec()/toArray() shape
+  // a Durable Object provides. The Workers runtime itself is not run here.
+  {
+    const { DatabaseSync } = require('node:sqlite');
+    const { boxSetup, boxRun } = await import(path.join(__dirname, 'relay', 'box-sql.js'));
+    const { makeRelay } = await import(path.join(__dirname, 'relay', 'core.js'));
+    const db = new DatabaseSync(':memory:'), queries = [];
+    const sql = { exec: (q, ...vals) => { queries.push(q); const st = db.prepare(q); if (/^\s*SELECT/i.test(q)) { const rows = st.all(...vals); return { toArray: () => rows }; } st.run(...vals); return { toArray: () => [] }; } };
+    boxSetup(sql); boxSetup(sql);      // safe to run every time the object starts
+    let now = 1000000;
+    assert.deepStrictEqual(boxRun(sql, { put: [{ k: K(1), v: 'one', ttl: 30 }, { k: K(2), v: 'two', ttl: 600 }] }, now), []);
+    assert.deepStrictEqual(boxRun(sql, { get: [K(2), K(9), K(1)] }, now), ['two', null, 'one'], 'values come back in the order asked');
+    assert.deepStrictEqual(boxRun(sql, { get: [K(1)], put: [{ k: K(1), v: 'replaced', ttl: 30 }] }, now), ['one']); assert.deepStrictEqual(boxRun(sql, { get: [K(1)] }, now), ['replaced']);
+    assert.deepStrictEqual(boxRun(sql, { get: [K(2)], del: [K(2), K(7)] }, now), ['two']); assert.deepStrictEqual(boxRun(sql, { get: [K(2)] }, now), [null]);
+    now += 29999; assert.deepStrictEqual(boxRun(sql, { get: [K(1)] }, now), ['replaced']);
+    now += 1; assert.deepStrictEqual(boxRun(sql, { get: [K(1)] }, now), [null], 'a note is gone the moment its time is up');
+    assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM box').get().n, 0, 'expired notes are removed, not just hidden');
+    // hostile text is stored as text and never becomes part of a query
+    const nasty = "'); DROP TABLE box; --"; boxRun(sql, { put: [{ k: K(3), v: nasty, ttl: 60 }] }, now); assert.deepStrictEqual(boxRun(sql, { get: [K(3)] }, now), [nasty]);
+    assert(queries.every(q => !q.includes(nasty) && !/[a-f0-9]{40}/.test(q)), 'keys and values are always passed separately from the query');
+    // through the full service, as the Worker wires it up
+    const relayCf = makeRelay({ store: { run: async ops => boxRun(sql, ops) }, origins: () => [HOME], ready: () => true });
+    const cf = async body => { const r = await relayCf(new Request('https://relay.workers.test/api/box', { method: 'POST', headers: { origin: HOME }, body: JSON.stringify(body) }), '5.5.5.5'); return { status: r.status, json: await r.json() }; };
+    assert.deepStrictEqual((await cf({ put: [{ k: K(4), v: 'sealed', ttl: 60 }], get: [K(4)] })).json, { get: [null] }); assert.deepStrictEqual((await cf({ get: [K(4), K(5)] })).json, { get: ['sealed', null] });
+    assert.strictEqual((await cf({ get: ['x'] })).status, 400);
+    // the Worker file and its settings agree with each other
+    const fs = require('fs'), worker = fs.readFileSync(path.join(__dirname, 'relay', 'worker.js'), 'utf8'), conf = JSON.parse(fs.readFileSync(path.join(__dirname, 'relay', 'wrangler.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
+    assert.strictEqual(conf.main, 'worker.js'); assert(worker.includes('export class ' + conf.durable_objects.bindings[0].class_name + ' extends DurableObject')); assert(worker.includes('env.' + conf.durable_objects.bindings[0].name + '.'));
+    assert.deepStrictEqual(conf.migrations[0].new_sqlite_classes, [conf.durable_objects.bindings[0].class_name]); assert.strictEqual(conf.vars.ALLOW_ORIGIN, HOME);
+  }
+
   console.log('ALL RELAY-SERVICE TESTS PASSED');
 })().catch(e => { console.error('RELAY TEST FAIL:', e); process.exit(1); });

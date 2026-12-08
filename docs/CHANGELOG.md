@@ -4,7 +4,12 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.22.0. The relay features are built in but switched off until a relay address is set.
+**Release status:** the live web app is at 0.22.1. The relay features are built in but switched off until a relay address is set.
+
+## 0.22.1 (8 Dec 2026) Relay can run on Cloudflare
+- The relay now has a Cloudflare Workers version alongside the Vercel one. It keeps its notes in a Durable Object's built-in database, so there is no separate storage service to set up. Steps are in `relay/README.md`.
+- The service logic is shared between the two versions (`relay/core.js`). The app itself is unchanged.
+- Tested against a real SQL engine and a simulated request flow; not yet run on Cloudflare.
 
 ## 0.22.0 (1 Dec 2026) Interrupted transfers carry on
 - A file transfer cut off by a lost connection is now paused, not abandoned. Files that fully arrived are kept and are not sent again; when the two devices are connected again the rest carries on by itself, into the same place, with no need to accept a second time.
