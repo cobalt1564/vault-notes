@@ -53,7 +53,9 @@ function fakeDropbox() {
 
 
 (async () => {
-  const html = fs.readFileSync(path.join(__dirname, 'index.html'));
+  // the Dropbox route on its own: a copy of the app built with no relay address
+  require('child_process').execFileSync('node', [path.join(__dirname, 'build.js')], { env: { ...process.env, RELAY_URL: '', OUT: 'index.plain.html' } });
+  const html = fs.readFileSync(path.join(__dirname, 'index.plain.html'));
   const server = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end(html); }).listen(0);
   const url = 'http://localhost:' + server.address().port + '/';
   const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox', '--disable-features=WebRtcHideLocalIpsWithMdns', '--allow-loopback-in-peer-connection'] });

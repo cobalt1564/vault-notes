@@ -8,7 +8,8 @@ const RELAY = 'https://relay.example.test';
 (async () => {
   const step = s => console.log('ok  ', s);
   execFileSync('node', [path.join(__dirname, 'build.js')], { env: { ...process.env, RELAY_URL: RELAY, OUT: 'index.relay.html' } });
-  const html = fs.readFileSync(path.join(__dirname, 'index.relay.html')), plain = fs.readFileSync(path.join(__dirname, 'index.html'));
+  execFileSync('node', [path.join(__dirname, 'build.js')], { env: { ...process.env, RELAY_URL: '', OUT: 'index.plain.html' } });
+  const html = fs.readFileSync(path.join(__dirname, 'index.relay.html')), plain = fs.readFileSync(path.join(__dirname, 'index.plain.html'));
   const server = http.createServer((q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end(q.url.startsWith('/plain') ? plain : html); }).listen(0);
   const url = 'http://localhost:' + server.address().port + '/';
 

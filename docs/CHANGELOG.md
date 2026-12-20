@@ -4,7 +4,13 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.22.1. The relay features are built in but switched off until a relay address is set.
+**Release status:** the live web app is at 0.23.0, with the relay switched on.
+
+## 0.23.0 (20 Dec 2026) Relay switched on
+- The app now uses the relay at `https://vault-notes-relay.pluto48.workers.dev` (Cloudflare Workers). The Send tab offers "Show a short code" and "Enter a short code", and devices that have connected once remember each other.
+- The page's security policy allows that address and no other new one.
+- A settings file at the top of the repository makes Cloudflare deploy only the relay code, even when the Worker's root directory is left blank.
+- Short codes do not work from a locally saved copy of the app, because the relay only accepts the GitHub Pages address. Long codes and Dropbox still work there.
 
 ## 0.22.1 (8 Dec 2026) Relay can run on Cloudflare
 - The relay now has a Cloudflare Workers version alongside the Vercel one. It keeps its notes in a Durable Object's built-in database, so there is no separate storage service to set up. Steps are in `relay/README.md`.
