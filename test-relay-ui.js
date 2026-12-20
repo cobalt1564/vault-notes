@@ -93,6 +93,11 @@ const RELAY = 'https://relay.example.test';
   for (const d of [A, B]) assert((await d.page.textContent('#f-check-verified')).includes('connected to before'));
   assert.strictEqual(await A.page.locator('#rl-code').count(), 0); assert.strictEqual(await A.page.evaluate(() => JSON.parse(localStorage.getItem('vn-peers')).length), 1, 'not remembered twice');
   await B.page.fill('#t-text', 'no code needed'); await B.page.click('#t-send'); await A.page.waitForFunction(() => (document.querySelector('#t-received .t-in') || {}).value === 'no code needed');
+  // renaming a device carries across: at once while connected, and into what the other device remembers
+  await B.page.click('#meet-rename').catch(() => {});
+  await B.page.evaluate(() => { localStorage.setItem('vn-device-name', 'Hall tablet'); F.link.send({ t: 'x-hello', proto: 1, id: ME, name: 'Hall tablet' }); });
+  await A.page.waitForFunction(() => document.querySelector('#f-linked').textContent.includes('Hall tablet')); await A.page.waitForFunction(() => JSON.parse(localStorage.getItem('vn-peers'))[0].name === 'Hall tablet');
+  if (await B.page.locator('.modal').count()) await B.page.keyboard.press('Escape');
   step('a remembered device shows as present and connects with one tap, verified by the secret the two share');
 
   // ---- a link cut without warning comes back by itself ----

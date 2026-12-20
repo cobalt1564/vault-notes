@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-jquNB5R+kffCDPjnKldtRnHt6/qbkmEGQIMcxXW0Nfk=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-EIIDd3YpkUppqer1zPWlgCblnJxg/djuMohdMxahJ2M=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-jquNB5R+kffCDPjnKldtRnHt6/qbkmEGQIMcxXW0Nfk=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-QJxwD+nq8Re9WdztGVlmJrKqz/sEWUgj69dgP25w+s4=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -1592,7 +1592,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.24.3';
+const APP_VERSION = '0.24.4';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -3180,7 +3180,7 @@ async function meetConnect(dev, quiet) {
 }
 function meetPanel() {
   const rename = () => modal('Name of this device', close => { const i = h('input', { id: 'meet-name', value: meetName(), maxlength: 30 });
-    const f = h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); const n = i.value.trim(); if (!n) return toast('Enter a name.'); try { localStorage.setItem('vn-device-name', n); } catch (x) {} Meet.lastSeen = 0; close(); meetPaint(); meetTick(); } },
+    const f = h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); const n = i.value.trim(); if (!n) return toast('Enter a name.'); try { localStorage.setItem('vn-device-name', n); } catch (x) {} Meet.lastSeen = 0; if (F.link) F.link.send({ t: 'x-hello', proto: 1, id: ME, name: n }).catch(() => {}); close(); meetPaint(); meetTick(); } },
       h('label', {}, 'How this device appears to your others', i), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'meet-name-ok' }, 'Save')));
     return f; });
   const dbx = meetReady(), seen = dbx ? Meet.devices : [], kept = RELAY ? Rl.peers.filter(p => !seen.some(d => d.id === p.id)) : [], dialing = Meet.dialing || Rl.dialing;
@@ -3421,7 +3421,8 @@ async function onFilesMsg(m) {
   if (m.t === 'x-bye') { F.byed = true; return; }
   if (m.t === 'x-hello') {       // the other side says who it is; on a link that was dialled by name we already know, and keep that
     if (typeof m.id === 'string' && /^[a-z0-9]{6,40}$/.test(m.id) && m.id !== ME && !link.peer) { link.peer = m.id; F.lastPeer = m.id; }
-    if (link.peer === m.id && !link.peerName && typeof m.name === 'string') link.peerName = m.name.replace(/[\x00-\x1f]/g, '').slice(0, 40);
+    // the name the device gives for itself now wins over the one remembered from last time, so a rename carries across
+    if (link.peer === m.id && typeof m.name === 'string' && m.name.trim()) link.peerName = m.name.replace(/[\x00-\x1f]/g, '').trim().slice(0, 40);
     if (link.peer === m.id) { rlGreet(link); resumeSoon(link); }
     return renderFiles();
   }
