@@ -95,6 +95,10 @@ const K = n => n.toString(16).padStart(48, 'a');
     const fs = require('fs'), worker = fs.readFileSync(path.join(__dirname, 'relay', 'worker.js'), 'utf8'), conf = JSON.parse(fs.readFileSync(path.join(__dirname, 'relay', 'wrangler.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
     assert.strictEqual(conf.main, 'worker.js'); assert(worker.includes('export class ' + conf.durable_objects.bindings[0].class_name + ' extends DurableObject')); assert(worker.includes('env.' + conf.durable_objects.bindings[0].name + '.'));
     assert.deepStrictEqual(conf.migrations[0].new_sqlite_classes, [conf.durable_objects.bindings[0].class_name]); assert.strictEqual(conf.vars.ALLOW_ORIGIN, HOME);
+    // the copy at the top of the repository describes the same Worker, pointing into the relay folder, and publishes no files
+    const top = JSON.parse(fs.readFileSync(path.join(__dirname, 'wrangler.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
+    assert.strictEqual(top.main, 'relay/' + conf.main); assert(!top.assets && !conf.assets, 'no static files are published');
+    for (const k of ['name', 'compatibility_date', 'workers_dev', 'preview_urls', 'durable_objects', 'migrations', 'vars']) assert.deepStrictEqual(top[k], conf[k], 'both settings files agree on ' + k);
   }
 
   console.log('ALL RELAY-SERVICE TESTS PASSED');

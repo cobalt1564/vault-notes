@@ -1,0 +1,12 @@
+{
+  // Cloudflare settings for the relay, for when the Worker's root directory is left at the top of the repository.
+  // It deploys only the relay code: no files from this repository are published. Keep it in step with relay/wrangler.jsonc.
+  "name": "vault-notes-relay",
+  "main": "relay/worker.js",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "BOX", "class_name": "Box" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Box"] }],
+  "vars": { "ALLOW_ORIGIN": "https://cobalt1564.github.io" }
+}
