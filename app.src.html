@@ -177,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.24.0';
+const APP_VERSION = '0.24.1';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1852,6 +1852,7 @@ function rlShow() {
       rlCall({ del: [ob, ab] }).catch(() => {});
       if (stop) { o.cancel(); return; }
       if (!ans) throw new Error('Nobody entered the code before it ran out.');
+      const wait = $('#rl-wait'); if (wait) wait.textContent = 'Step 2 of 2: the other device entered the code. Making the direct connection between the two devices…';
       const link = await o.accept(await k.open(ans)); o = null; link.verified = 'code'; shut(); adoptLink(link);
     } catch (e) { if (o) o.cancel(); shut(); if (!stop) toast((e && e.message) || 'Could not connect.'); }
   })();
@@ -1861,15 +1862,19 @@ function rlEnter() {
   modal('Enter a short code', close => {
     const hint = h('div', { class: 'small muted mono', id: 'rl-hint', 'aria-live': 'polite' });
     const input = h('input', { id: 'rl-in', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', placeholder: 'three words', oninput: e => { hint.textContent = rlHint(e.target.value); } }), go = h('button', { class: 'btn primary', type: 'submit', id: 'rl-go' }, 'Connect');
-    const f = h('form', { class: 'stack' }, h('label', {}, 'The three words shown on the other device', input), hint, h('p', { class: 'small muted', text: 'The first few letters of each word are usually enough.' }), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
+    const stage = h('p', { class: 'small', id: 'rl-stage', 'aria-live': 'polite' }), say = t => { stage.textContent = t; };
+    const f = h('form', { class: 'stack' }, h('label', {}, 'The three words shown on the other device', input), hint, stage, h('p', { class: 'small muted', text: 'The first few letters of each word are usually enough.' }), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
     f.addEventListener('submit', busy(go, 'Connecting…', async () => {
-      const words = rlWords(input.value); input.value = words; hint.textContent = '';
+      const words = rlWords(input.value); input.value = words; hint.textContent = ''; say('Step 1 of 3: looking for the other device through the relay…');
       const k = await rlCodeKeys(words), ob = await k.box('offer'); let sealed = null;
       for (let i = 0; i < 4 && !sealed; i++) { if (i) await sleep(1500); sealed = (await rlCall({ get: [ob] })).get[0]; }
       if (!sealed) throw new Error('No device is waiting with that code. Check the words, and that the code has not run out.');
+      say('Step 2 of 3: found it. Sending this device\'s reply…');
       const a = await Peer.answer(await k.open(sealed));
       await rlCall({ put: [{ k: await k.box('answer'), v: await k.seal(a.code), ttl: 120 }], del: [ob] });
-      const link = await Promise.race([a.link, sleep(60000).then(() => { a.cancel(); throw new Error('The other device did not finish connecting.'); })]);
+      say('Step 3 of 3: the relay has done its part. Making the direct connection between the two devices (up to a minute)…');
+      let link; try { link = await Promise.race([a.link, sleep(60000).then(() => { a.cancel(); throw new Error('The two devices found each other but could not connect directly. That is the network between them, not the code: check both are on the same Wi-Fi, with no VPN or private relay on either, and that the Wi-Fi is not a guest network.'); })]); }
+      catch (e) { say(''); throw e; }
       link.verified = 'code'; close(); adoptLink(link);
     }));
     return f; });

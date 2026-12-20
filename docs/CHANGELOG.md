@@ -4,7 +4,10 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.24.0, with the relay switched on.
+**Release status:** the live web app is at 0.24.1, with the relay switched on.
+
+## 0.24.1 (20 Dec 2026)
+- Connecting with a short code now shows which step it is on (finding the other device, sending the reply, making the direct connection), and says plainly when the two devices found each other but could not connect directly.
 
 ## 0.24.0 (20 Dec 2026) Shorter short codes
 - Short codes are now three words of five letters or fewer, such as "acid jot shady", instead of four words from the full list. There are about 2 billion possible codes, still far too many to work through in the 5 minutes a code lasts.
