@@ -4,7 +4,12 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.23.0, with the relay switched on.
+**Release status:** the live web app is at 0.24.0, with the relay switched on.
+
+## 0.24.0 (20 Dec 2026) Shorter short codes
+- Short codes are now three words of five letters or fewer, such as "acid jot shady", instead of four words from the full list. There are about 2 billion possible codes, still far too many to work through in the 5 minutes a code lasts.
+- When entering a code, the first few letters of each word are enough once only one word starts that way, and a line under the box shows what each word will complete to.
+- A four-word code shown by a device still on an older version can still be entered.
 
 ## 0.23.0 (20 Dec 2026) Relay switched on
 - The app now uses the relay at `https://vault-notes-relay.pluto48.workers.dev` (Cloudflare Workers). The Send tab offers "Show a short code" and "Enter a short code", and devices that have connected once remember each other.

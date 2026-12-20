@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-pW24Q99Z3novkcsLR/zHEUpYXBaYLErcWUNtsd9+kZM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-GfJ2sSRs0ipjS0mXkr7+RCt6Gwcr0pb90k0GROWhiL0=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-pW24Q99Z3novkcsLR/zHEUpYXBaYLErcWUNtsd9+kZM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-zLaRZkY5SeDMIxYX4aYQdyUSHx0AGBVQVKtR2rhAEFs=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -1591,7 +1591,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.23.0';
+const APP_VERSION = '0.24.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -3229,13 +3229,31 @@ async function rlCodeKeys(words) {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(words), 'PBKDF2', false, ['deriveBits']);
   return rlKeys(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode('vaultnotes relay code v1'), iterations: 200000 }, base, 256)));
 }
-const rlWords = text => (String(text || '').toLowerCase().match(/[a-z]+/g) || []).join(' ');
+// Short codes are three words of five letters or fewer (1,476 such words in the list: about 2 billion codes).
+// Typing the first few letters of each word is enough once only one word starts that way.
+const CODE_WORDS = WORDS.filter(w => /^[a-z]{3,5}$/.test(w)), CODE_SET = new Set(CODE_WORDS);
+function rlWords(text) {
+  const parts = String(text || '').toLowerCase().match(/[a-z]+/g) || [];
+  if (parts.length < 3) throw new Error('The code is three words.');
+  if (parts.length > 4) throw new Error('That is more than three words. Check the code on the other device.');
+  return parts.map(p => {
+    if (CODE_SET.has(p) || (parts.length === 4 && WORDS.includes(p))) return p;      // four long words: a code shown by an older version
+    const m = CODE_WORDS.filter(w => w.startsWith(p));
+    if (m.length === 1) return m[0];
+    throw new Error(m.length ? '"' + p + '" could be ' + m.slice(0, 4).join(', ') + (m.length > 4 ? '…' : '') + '. Type more of it.' : '"' + p + '" is not one of the code words. Check the spelling.');
+  }).join(' ');
+}
+// what the words typed so far would complete to, shown under the box
+function rlHint(text) {
+  const parts = String(text || '').toLowerCase().match(/[a-z]+/g) || []; if (!parts.length) return '';
+  return parts.slice(0, 3).map(p => { if (CODE_SET.has(p)) return p; const m = CODE_WORDS.filter(w => w.startsWith(p)); return m.length === 1 ? m[0] : m.length ? p + '…' : p + '?'; }).join(' ');
+}
 function rlShow() {
   if (F.link) return;
-  const words = []; while (words.length < 4) { const w = WORDS[Tools.pick(WORDS.length)]; if (!w.includes('-') && !words.includes(w)) words.push(w); }
+  const words = []; while (words.length < 3) { const w = CODE_WORDS[Tools.pick(CODE_WORDS.length)]; if (!words.includes(w)) words.push(w); }
   const code = words.join(' '); let stop = false, shut = () => {}, o = null;
   modal('Short code', close => { shut = close;
-    return h('div', { class: 'stack' }, h('p', { text: 'On the other device choose "Enter a short code" in the Send tab and type these four words:' }),
+    return h('div', { class: 'stack' }, h('p', { text: 'On the other device choose "Enter a short code" in the Send tab and type these three words:' }),
       h('div', { class: 'sk', id: 'rl-code', text: 'Preparing…' }), h('p', { class: 'small muted', id: 'rl-wait', text: 'Waiting for the other device. The code works once and runs out in 5 minutes.' }),
       h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', id: 'rl-cancel', onclick: () => { stop = true; close(); } }, 'Cancel'))); }, { sticky: true });
   (async () => {
@@ -3255,10 +3273,11 @@ function rlShow() {
 function rlEnter() {
   if (F.link) return;
   modal('Enter a short code', close => {
-    const input = h('input', { id: 'rl-in', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: 'four words' }), go = h('button', { class: 'btn primary', type: 'submit', id: 'rl-go' }, 'Connect');
-    const f = h('form', { class: 'stack' }, h('label', {}, 'The four words shown on the other device', input), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
+    const hint = h('div', { class: 'small muted mono', id: 'rl-hint', 'aria-live': 'polite' });
+    const input = h('input', { id: 'rl-in', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', placeholder: 'three words', oninput: e => { hint.textContent = rlHint(e.target.value); } }), go = h('button', { class: 'btn primary', type: 'submit', id: 'rl-go' }, 'Connect');
+    const f = h('form', { class: 'stack' }, h('label', {}, 'The three words shown on the other device', input), hint, h('p', { class: 'small muted', text: 'The first few letters of each word are usually enough.' }), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
     f.addEventListener('submit', busy(go, 'Connecting…', async () => {
-      const words = rlWords(input.value); if (words.split(' ').length !== 4) throw new Error('The code is four words.');
+      const words = rlWords(input.value); input.value = words; hint.textContent = '';
       const k = await rlCodeKeys(words), ob = await k.box('offer'); let sealed = null;
       for (let i = 0; i < 4 && !sealed; i++) { if (i) await sleep(1500); sealed = (await rlCall({ get: [ob] })).get[0]; }
       if (!sealed) throw new Error('No device is waiting with that code. Check the words, and that the code has not run out.');

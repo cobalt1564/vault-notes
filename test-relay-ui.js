@@ -57,13 +57,20 @@ const RELAY = 'https://relay.example.test';
   assert((await A.page.getAttribute('meta[http-equiv="Content-Security-Policy"]', 'content')).includes('connect-src https://api.dropboxapi.com https://content.dropboxapi.com ' + RELAY + ';'));
   assert(await A.page.isVisible('#meet-none')); assert.strictEqual(relayCalls, 0, 'nothing is sent to the relay until it is used');
 
-  // ---- first meeting: four words, typed on the other device ----
-  await A.page.click('#rl-show'); await A.page.waitForFunction(() => /^[a-z]+ [a-z]+ [a-z]+ [a-z]+$/.test((document.querySelector('#rl-code') || {}).textContent || ''), null, { timeout: 30000 }); const code = await A.page.textContent('#rl-code');
-  assert(/^[a-z]+ [a-z]+ [a-z]+ [a-z]+$/.test(code), code);
+  // ---- first meeting: three short words, typed on the other device ----
+  await A.page.click('#rl-show'); await A.page.waitForFunction(() => /^[a-z]{3,5} [a-z]{3,5} [a-z]{3,5}$/.test((document.querySelector('#rl-code') || {}).textContent || ''), null, { timeout: 30000 }); const code = await A.page.textContent('#rl-code');
+  assert(/^[a-z]{3,5} [a-z]{3,5} [a-z]{3,5}$/.test(code), code); assert.strictEqual(await A.page.evaluate(() => CODE_WORDS.length), 1476);
   if (process.env.DEBUG) { const f = c => (async c => { const k = await rlCodeKeys(c); return k.box('offer'); }); console.log('A', await A.page.evaluate(async c => (await rlCodeKeys(c)).box('offer'), code), 'B', await B.page.evaluate(async c => (await rlCodeKeys(rlWords(c))).box('offer'), code.toUpperCase()), [...data.keys()], stored.map(x => x.slice(0, 80))); }
-  await B.page.click('#rl-enter'); await B.page.fill('#rl-in', 'wrong words go here'); await B.page.click('#rl-go'); await B.toast('No device is waiting with that code');
-  await B.page.fill('#rl-in', 'only three words'); await B.page.click('#rl-go'); await B.toast('The code is four words');
-  await B.page.fill('#rl-in', '  ' + code.toUpperCase().replace(/ /g, ',  ') + ' '); await B.page.click('#rl-go');
+  await B.page.click('#rl-enter');
+  const other = await B.page.evaluate(c => CODE_WORDS.filter(w => !c.split(' ').includes(w)).slice(0, 3).join(' '), code);
+  await B.page.fill('#rl-in', other); await B.page.click('#rl-go'); await B.toast('No device is waiting with that code');
+  await B.page.fill('#rl-in', 'two words'); await B.page.click('#rl-go'); await B.toast('The code is three words');
+  await B.page.fill('#rl-in', 'acid zzzq jot'); await B.page.click('#rl-go'); await B.toast('"zzzq" is not one of the code words');
+  await B.page.fill('#rl-in', 'ac jot shady'); await B.page.click('#rl-go'); await B.toast('"ac" could be');
+  // the shortest start that picks out each word is enough, and the hint shows what it will become
+  const short = await B.page.evaluate(c => c.split(' ').map(w => { for (let n = 1; n <= w.length; n++) { const p = w.slice(0, n); if (CODE_WORDS.filter(x => x.startsWith(p)).length === 1 || p === w) return p; } }).join(' '), code);
+  await B.page.fill('#rl-in', short.toUpperCase()); assert.strictEqual(await B.page.textContent('#rl-hint'), code, 'the hint completes each word');
+  await B.page.fill('#rl-in', '  ' + short.replace(/ /g, ',  ') + ' '); await B.page.click('#rl-go');
   await B.linked(); await A.linked();
   for (const d of [A, B]) assert((await d.page.textContent('#f-check-verified')).includes('short code'));
   await A.page.waitForFunction(() => document.querySelector('#f-linked').textContent.includes('Kitchen tablet')); await B.page.waitForFunction(() => document.querySelector('#f-linked').textContent.includes('Office PC'));
