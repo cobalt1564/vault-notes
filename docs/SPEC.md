@@ -128,7 +128,7 @@ A sensitive field with `kind: 'totp'` holds a base32 setup key or an otpauth:// 
 
 ## Page hardening
 
-A content security policy is written into the page at build time: `default-src 'none'`, script hashes for the file's own script blocks plus `wasm-unsafe-eval` (for Argon2id and SHA-256), inline styles, `blob:` and `data:` images, and connections only to `api.dropboxapi.com` and `content.dropboxapi.com`. Locking a vault clears everything the Tools tab took from it. Key-stretching settings read from a vault header or an archive are bounded (Argon2id up to 256 MiB and 10 passes; PBKDF2 up to 10 million rounds). The passphrase estimate scores dictionary words, years, sequences and repeats as guessable.
+A content security policy is written into the page at build time: `default-src 'none'`, script hashes for the file's own script blocks plus `wasm-unsafe-eval` (for Argon2id and SHA-256), inline styles, `blob:` and `data:` images, and connections only to `api.dropboxapi.com`, `content.dropboxapi.com` and the relay address set in `relay.config.json` (currently `https://vault-notes-relay.pluto48.workers.dev`). Locking a vault clears everything the Tools tab took from it. Key-stretching settings read from a vault header or an archive are bounded (Argon2id up to 256 MiB and 10 passes; PBKDF2 up to 10 million rounds). The passphrase estimate scores dictionary words, years, sequences and repeats as guessable.
 
 ## Storage layout (IndexedDB version 2)
 
