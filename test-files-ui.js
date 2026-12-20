@@ -128,6 +128,10 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
     const w1 = await from.page.textContent('#f-check-words'), w2 = await to.page.textContent('#f-check-words'); assert.strictEqual(w1, w2, 'both devices show the same safety words'); assert.strictEqual(w1.split(' ').length, 4); (pair.seen = pair.seen || new Set()).add(w1);
   };
   await A.wipe('dest'); await pair(A, B);
+  // a message that reaches a device before it has started listening is not lost (the other side's greeting can arrive that early)
+  await A.page.evaluate(() => { F.link.listen(() => {}); F.link.listen(null); });                       // as if nobody were listening yet
+  await B.page.evaluate(() => F.link.send({ t: 'x-probe', n: 1 }).then(() => F.link.send({ t: 'x-probe', n: 2 }))); await A.page.waitForTimeout(600);
+  assert.deepStrictEqual(await A.page.evaluate(() => { const got = []; F.link.listen(m => got.push(m.t + m.n)); F.link.listen(m => { F.chain = F.chain.then(() => onFilesMsg(m)).catch(failIncoming); }); return got; }), ['x-probe1', 'x-probe2']);
   // the file choosers survive the screen being redrawn while a (slow, phone) picker is open, and the Send button says why it is off
   assert(await A.page.isDisabled('#f-send')); assert((await A.page.textContent('#f-why')).includes('Add files or photos'));
   assert(await A.page.evaluate(() => { const a = document.querySelector('#f-add'), d = document.querySelector('#f-adddir'); renderFiles(); render(); renderFiles(); return a === document.querySelector('#f-add') && d === document.querySelector('#f-adddir') && a.isConnected && document.querySelectorAll('#f-add').length === 1; }), 'one chooser, kept across redraws');

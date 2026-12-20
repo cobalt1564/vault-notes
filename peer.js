@@ -88,7 +88,8 @@ const Peer = (() => {
         return new Promise((res, rej) => { const list = waiters.get(type) || []; list.push({ res, rej }); waiters.set(type, list); });
       },
       // file transfer: every message, text or raw, is handed to one listener in the order it arrived
-      listen(fn) { tap = fn; },
+      // Anything that arrived before the listener was attached (the other side's greeting can beat it by a moment) is handed over first.
+      listen(fn) { tap = fn; const early = [...queues.values()].flat(); queues.clear(); for (const m of early) fn(m); },
       onclose(fn) { if (dead) fn(dead); else closers.push(fn); },
       async sendBytes(u8) {
         while (ch.bufferedAmount > 1 << 20) { if (dead) throw dead; await sleep(4); }

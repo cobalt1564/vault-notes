@@ -83,7 +83,7 @@ const RELAY = 'https://relay.example.test';
   await A.page.setInputFiles('#f-add', { name: 'doc.txt', mimeType: 'text/plain', buffer: doc }); await A.page.click('#f-send'); await B.page.waitForSelector('#f-accept'); await B.page.click('#f-accept');
   await B.page.waitForFunction(() => (document.querySelector('#f-result')?.textContent || '').includes('Received 1 file'), null, { timeout: 60000 });
   assert.strictEqual(await B.page.evaluate(async () => F.result.kept[0].blob.text()), doc.toString()); assert(!stored.join('').includes('across the relay'), 'file contents never go near the relay');
-  step('a four-word code typed on the other device connects them; the relay only ever holds sealed notes; the devices remember each other');
+  step('a three-word code typed on the other device connects them; the relay only ever holds sealed notes; the devices remember each other');
 
   // ---- afterwards: no code, just the name ----
   await A.page.click('#f-disconnect'); await B.toast('The other device disconnected'); await A.page.waitForSelector('#rl-show'); await B.page.waitForSelector('#rl-show');

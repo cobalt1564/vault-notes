@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-pW24Q99Z3novkcsLR/zHEUpYXBaYLErcWUNtsd9+kZM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-lzcgt+Gakrqy59/X6Ks1dnyRd83xlIb0nzEsFzarHUU=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ye/rZsUOeFSlrcDMIWr0779HGM9P8JWNPJwvU2tm90I=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-jquNB5R+kffCDPjnKldtRnHt6/qbkmEGQIMcxXW0Nfk=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-EIIDd3YpkUppqer1zPWlgCblnJxg/djuMohdMxahJ2M=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -886,7 +886,8 @@ const Peer = (() => {
         return new Promise((res, rej) => { const list = waiters.get(type) || []; list.push({ res, rej }); waiters.set(type, list); });
       },
       // file transfer: every message, text or raw, is handed to one listener in the order it arrived
-      listen(fn) { tap = fn; },
+      // Anything that arrived before the listener was attached (the other side's greeting can beat it by a moment) is handed over first.
+      listen(fn) { tap = fn; const early = [...queues.values()].flat(); queues.clear(); for (const m of early) fn(m); },
       onclose(fn) { if (dead) fn(dead); else closers.push(fn); },
       async sendBytes(u8) {
         while (ch.bufferedAmount > 1 << 20) { if (dead) throw dead; await sleep(4); }
@@ -1591,7 +1592,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.24.2';
+const APP_VERSION = '0.24.3';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 

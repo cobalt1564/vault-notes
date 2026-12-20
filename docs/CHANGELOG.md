@@ -4,7 +4,10 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.24.2, with the relay switched on.
+**Release status:** the live web app is at 0.24.3, with the relay switched on.
+
+## 0.24.3 (20 Dec 2026)
+- **Fixed:** a device could miss the other's greeting when it arrived a moment before the connection was fully set up. It then did not know who it was connected to, so it could not remember the device or reconnect after a drop. Early messages are now kept and delivered.
 
 ## 0.24.2 (20 Dec 2026)
 - After a connection drops, the Send tab now says what the automatic reconnect is doing: waiting for the other device, which side will call, which try it is on, why the last try failed, or why reconnecting is not possible.
