@@ -177,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.24.1';
+const APP_VERSION = '0.24.2';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1781,6 +1781,18 @@ function meetPanel() {
       : h('p', { class: 'small muted', id: 'meet-off', text: 'Unlock a vault that syncs with Dropbox on each device, and your devices appear here, ready to connect without a code.' }),
     RELAY ? h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'rl-show', disabled: !!dialing, onclick: rlShow }, 'Show a short code'), h('button', { class: 'btn', id: 'rl-enter', disabled: !!dialing, onclick: rlEnter }, 'Enter a short code')) : null,
     dbx || RELAY ? h('div', { class: 'row small' }, h('span', { class: 'muted', id: 'meet-me', text: 'This device appears as "' + meetName() + '".' }), h('button', { class: 'link', type: 'button', id: 'meet-rename', onclick: rename }, 'Rename')) : null,
+    (() => {      // after an accidental drop: say what the automatic reconnect is doing, or why it cannot
+      if (!F.dropped || F.link) return null;
+      const viaDbx = dbx && seen.find(d => d.id === F.lastPeer), p = RELAY && Rl.peers.find(x => x.id === F.lastPeer), who = (viaDbx && viaDbx.name) || (p && p.name) || 'the other device';
+      const here = viaDbx ? viaDbx.online : p ? !!Rl.online[p.id] : false, mine = F.lastPeer && ME < F.lastPeer, n = F.dropped.tries || 0;
+      const text = !F.lastPeer ? 'Automatic reconnecting is not possible: the other device did not say who it was. Connect again with a code.'
+        : !viaDbx && !p ? 'Automatic reconnecting is not possible: this device has not remembered ' + who + ' (that happens after a short-code or Dropbox connection, not a long code). Connect again with a code.'
+        : !here ? 'Waiting to reconnect: ' + who + ' is not on its Send tab right now. It will be tried as soon as it is.'
+        : dialing ? 'Reconnecting to ' + who + '… (try ' + Math.max(n, 1) + ')'
+        : mine ? 'Reconnecting to ' + who + ' shortly' + (n ? ' (try ' + (n + 1) + ')' : '') + '.' + (Rl.why ? ' Last try: ' + Rl.why : '')
+        : who + ' is here and will call this device to reconnect.' + (Rl.why ? ' Last try: ' + Rl.why : '');
+      return h('p', { class: 'small notice', id: 'meet-redial', text });
+    })(),
     Meet.err && dbx ? h('p', { class: 'small bad', text: Meet.err }) : null, Rl.err && RELAY ? h('p', { class: 'small bad', id: 'rl-err', text: Rl.err }) : null,
     dbx || RELAY ? h('p', { class: 'small muted', text: 'Both devices need this tab open at the same time, on the same network. They only find each other through ' + (dbx && RELAY ? 'your Dropbox folder or the relay' : dbx ? 'your Dropbox folder' : 'the relay') + '; files and text travel directly between them.' }) : null);
 }
@@ -1915,7 +1927,7 @@ async function rlAnswer(x, sealed) {
     const a = await Peer.answer(await x.k.open(sealed));
     await rlCall({ put: [{ k: await x.k.box('answer|' + x.p.id), v: await x.k.seal(a.code), ttl: 120 }] });
     Promise.race([a.link, sleep(60000).then(() => { a.cancel(); throw new Error(x.p.name + ' asked to connect but the connection did not complete.'); })])
-      .then(link => { link.verified = 'paired'; link.peer = x.p.id; link.peerName = x.p.name; adoptLink(link); }, e => toast((e && e.message) || 'The connection did not complete.'))
+      .then(link => { link.verified = 'paired'; link.peer = x.p.id; link.peerName = x.p.name; adoptLink(link); }, e => { Rl.why = (e && e.message) || 'The connection did not complete.'; toast(Rl.why); })
       .finally(() => { Rl.dialing = null; meetPaint(); });
   } catch (e) { Rl.dialing = null; meetPaint(); }
 }
@@ -1929,7 +1941,7 @@ async function rlConnect(p, quiet) {
     rlCall({ del: [sent, back] }).catch(() => {});
     if (!ans) throw new Error(p.name + ' did not answer. It needs the app open on the Send tab.');
     const link = await o.accept(await k.open(ans)); o = null; link.verified = 'paired'; link.peer = p.id; link.peerName = p.name; adoptLink(link);
-  } catch (e) { if (o) o.cancel(); if (!quiet) toast((e && e.message) || 'Could not connect.'); }
+  } catch (e) { if (o) o.cancel(); Rl.why = (e && e.message) || 'Could not connect.'; if (!quiet) toast(Rl.why); }
   finally { Rl.dialing = null; meetPaint(); }
 }
 setInterval(rlTick, 6000);
@@ -1950,7 +1962,7 @@ async function keepAwake(on) {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && F.link) keepAwake(true); });
 function adoptLink(link) {
   if (F.link) { link.close(); return; }
-  F.byed = false; F.lastPeer = link.peer || null;
+  F.byed = false; F.lastPeer = link.peer || null; Rl.why = '';
   F.link = link; keepAwake(true); resumeSoon(link); F.offer = null; F.inc = null; F.chain = Promise.resolve(); F.dropped = null;
   link.listen(m => { F.chain = F.chain.then(() => onFilesMsg(m)).catch(failIncoming); });
   link.onclose(gone => {
