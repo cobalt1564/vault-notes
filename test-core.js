@@ -32,13 +32,15 @@ const fails = async (p, label) => { let ok = false; try { await p; } catch (e) {
   {
     // Secret Keys the user chose: turned into a standard key by Argon2id with a salt tied to the vault; either form opens it
     const own = 'Grandad\u2019s red Shed 47', p = 'x', { vault: v } = await VN.createVault('Own', p, { skText: '  ' + own + ' ' });
-    assert(/^V1-/.test(v.sk)); await VN.openVault(v, p, own); await VN.openVault(v, p, v.sk); await VN.openVault(v, p, v.sk.slice(3)); await VN.openVault(v, p, v.sk.toLowerCase().replace(/-/g, ''));
+    assert.strictEqual(v.sk, own, 'kept exactly as typed'); await VN.openVault(v, p, own); const r0 = await VN.skResolve(own, v.id), std = VN.skEncode(r0.bytes); assert.strictEqual(r0.text, own);
+    await VN.openVault({ ...v, sk: std }, p, std);      // vaults from 0.25.0 hold the V1 form of a chosen key; it still opens them
+    { const s0 = await VN.openVault(v, p, own), h2 = await VN.changePassphrase(v, s0, 'new one'); await VN.openVault({ ...v, header: h2 }, 'new one', own); const h3 = await VN.upgradeKdf(v, s0, p); await VN.openVault({ ...v, header: h3 }, p, own); }
     await fails(VN.openVault(v, p, own.toLowerCase()), 'capitals count'); await fails(VN.openVault(v, 'y', own), 'wrong password'); await fails(VN.openVault(v, p, ''), 'no key');
     const salt = require('crypto').createHash('sha256').update('vaultnotes/v1/chosen-sk/' + v.id).digest().subarray(0, 16);
     const want = Buffer.from(await argon({ password: enc.encode(own.normalize('NFKC')), salt, m: 65536, t: 3, p: 1 })).subarray(0, 16);
-    assert(want.equals(Buffer.from(VN.skDecode(v.sk))), 'matches an independent calculation');
-    assert.notStrictEqual((await VN.createVault('Own2', p, { skText: own })).vault.sk, v.sk, 'the same words give a different key in another vault');
-    const s = await VN.openVault(v, p, own), nk = await VN.changeSecretKey(v, s, p, 'second choice'); await VN.openVault({ ...v, header: nk.header }, p, 'second choice'); await fails(VN.openVault({ ...v, header: nk.header }, p, own), 'the old key after a change');
+    assert(want.equals(Buffer.from(r0.bytes)), 'matches an independent calculation');
+    assert.notStrictEqual(VN.skEncode((await VN.skResolve(own, 'another-vault')).bytes), std, 'the same words give a different key in another vault');
+    const s = await VN.openVault(v, p, own), nk = await VN.changeSecretKey(v, s, p, 'second choice'); assert.strictEqual(nk.sk, 'second choice'); await VN.openVault({ ...v, header: nk.header }, p, 'second choice'); await fails(VN.openVault({ ...v, header: nk.header }, p, own), 'the old key after a change');
     const gen = VN.skEncode(VN.rand(16)); assert.strictEqual(VN.skEncode((await VN.changeSecretKey(v, s, p, gen), VN.skDecode((await VN.changeSecretKey(v, s, p, gen)).sk))), gen, 'a pasted generated key is used as it is');
     await fails(VN.changeSecretKey(v, s, p, 'V1-oops'), 'a mistyped generated key is not taken as a chosen one');
     let shape = 0; for (let i = 0; i < 40; i++) { const t = 'mypasswordisverylong2026' + 'abcdefgh'[i % 8] + 'jkmnp'[i % 5]; const r = await VN.skResolve(t, v.id); if (!r.custom) { shape++; await fails(VN.changeSecretKey(v, s, p, t), 'text shaped like a generated key'); break; } }

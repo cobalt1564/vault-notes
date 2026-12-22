@@ -4,7 +4,15 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.25.0, with the relay switched on.
+**Release status:** the live web app is at 0.25.2, with the relay switched on.
+
+## 0.25.2 (22 Dec 2026)
+- **Fixed:** if two devices reconnected very quickly after a drop, the sender could forget it was part-way through a transfer, so the rest never arrived.
+- **Fixed:** a file that finished arriving at the moment the link dropped could be sent, and saved, twice.
+
+## 0.25.1 (22 Dec 2026)
+- A Secret Key you choose is now kept, shown, copied and printed exactly as you typed it, instead of being turned into a V1 code.
+- Vaults given a chosen key in 0.25.0 still open with the V1 code shown then, or with the words that were typed.
 
 ## 0.25.0 (22 Dec 2026) Your choice of password and Secret Key
 - Any password or passphrase is accepted, however short. Weak ones, and hints that give the password away, get one clear warning and a "Use it anyway" button. This covers vaults, encrypted files, zips and text.

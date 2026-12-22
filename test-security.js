@@ -139,22 +139,23 @@ const fs = require('fs'), path = require('path'), http = require('http');
   assert(/^(Good|Strong)/.test(await meter('m-copy'))); assert.strictEqual(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT, fullPage: true });
   await page.click('#cv-go'); warn = await meter('weak-note'); assert(warn.includes('password is weak') && !warn.includes('Secret Key is')); assert.strictEqual(await page.locator('#rc-sk').count(), 0);
-  await page.click('#cv-go'); await page.waitForSelector('#rc-sk', { timeout: 90000 }); const std = await page.textContent('#rc-sk'); assert(/^V1-/.test(std));
-  assert(await page.evaluate(() => recoverySheet(S.vault).includes('or type the Secret Key you chose yourself')) && !(await page.evaluate(() => recoverySheet(S.vault))).includes(chosen), 'the sheet mentions the chosen key without printing it');
+  await page.click('#cv-go'); await page.waitForSelector('#rc-sk', { timeout: 90000 }); assert.strictEqual(await page.textContent('#rc-sk'), chosen, 'shown exactly as typed');
+  assert((await page.evaluate(() => recoverySheet(S.vault))).includes('Secret Key:  ' + chosen + '\n'), 'the sheet prints the chosen key as typed');
+  assert(!(await page.evaluate(async () => VN.makePackage([VN.packVault(S.vault, await Store.allItems(S.vault.id))]))).includes(chosen), 'and a backup does not contain it');
   await page.check('#rc-chk'); await page.click('#rc-go'); await page.waitForSelector('#new-note');
-  const mine = await page.evaluate(() => S.vault.id), rec = await page.evaluate(async id => JSON.stringify((await Store.vaults()).find(v => v.id === id)), mine); assert(!rec.includes(chosen), 'the words themselves are not stored');
+  const mine = await page.evaluate(() => S.vault.id);
   // typed on a device that does not have the key
   await page.evaluate(async id => { const v = (await Store.vaults()).find(x => x.id === id); v.sk = null; await Store.putVault(v); }, mine);
   await page.click('#lock'); await page.waitForSelector('[data-open]'); await page.click('[data-open="' + mine + '"]'); await page.waitForSelector('#ul-sk');
   await page.fill('#ul-pass', '1234'); await page.fill('#ul-sk', chosen.toLowerCase()); await page.click('#ul-go'); await toast('do not open this vault');
-  await page.fill('#ul-sk', chosen); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 }); assert.strictEqual(await page.evaluate(() => S.sk), std);
+  await page.fill('#ul-sk', chosen); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 }); assert.strictEqual(await page.evaluate(() => S.sk), chosen); assert.strictEqual(await page.evaluate(async id => (await Store.vaults()).find(v => v.id === id).sk, mine), chosen);
   // switching back to a generated key, and changing the password to another weak one, from Settings
   await page.click('#settings'); await page.click('#set-newsk'); await page.click('#warn-ok'); await page.fill('#ask-pass', '1234'); await page.click('.modal button[type=submit]'); await page.waitForSelector('#newsk-go');
-  await page.click('#newsk-go'); await page.waitForSelector('#newsk-val', { timeout: 30000 }); const gen2 = await page.textContent('#newsk-val'); assert(gen2 !== std); assert.strictEqual(await page.evaluate(() => S.vault.skChosen), false); await page.check('#newsk-ok'); await page.click('#newsk-done');
+  await page.click('#newsk-go'); await page.waitForSelector('#newsk-val', { timeout: 30000 }); const gen2 = await page.textContent('#newsk-val'); assert(/^V1-/.test(gen2)); assert.strictEqual(await page.evaluate(() => S.vault.skChosen), false); await page.check('#newsk-ok'); await page.click('#newsk-done');
   await page.click('#settings'); await page.click('#set-pass'); await page.click('#warn-ok'); await page.fill('#ask-pass', '1234'); await page.click('.modal button[type=submit]'); await page.waitForSelector('#np-1');
   await page.fill('#np-1', 'abc'); await page.fill('#np-2', 'abc'); await page.check('#np-ok'); await page.click('.modal button[type=submit]'); await page.waitForSelector('#weak-note:not([hidden])'); await page.click('.modal button[type=submit]'); await toast('Passphrase changed');
   await page.click('#lock'); await page.waitForSelector('[data-open]'); await page.click('[data-open="' + mine + '"]'); await page.fill('#ul-pass', 'abc'); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 });
-  step('weak passwords are allowed after one warning; a chosen Secret Key works, is never stored as typed, and can be swapped for a generated one');
+  step('weak passwords are allowed after one warning; a chosen Secret Key is shown, printed and typed exactly as chosen, and can be swapped for a generated one');
 
   assert.deepStrictEqual(errors, [], 'page errors: ' + errors.join(' | '));
   await browser.close(); server.close();

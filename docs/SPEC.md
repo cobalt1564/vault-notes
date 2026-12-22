@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.25.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.25.2** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -55,7 +55,7 @@ AES, HKDF, HMAC and PBKDF2 come from the browser's Web Crypto. Argon2id comes fr
 
 Changing the passphrase, Secret Key or derivation method re-encrypts only the master key.
 
-**Chosen Secret Key.** The text is trimmed, NFKC-normalised and put through Argon2id (64 MiB, 3 passes) with salt = first 16 bytes of SHA-256("vaultnotes/v1/chosen-sk/" + vault id). The first 16 bytes of the result are the Secret Key, so the vault format is unchanged. The stretching matters because the Secret Key otherwise enters only at the fast HKDF step. Text starting with `V1` is always read as a generated key.
+**Chosen Secret Key.** Stored on the device, shown and printed as typed (outer spaces trimmed). To derive key material the text is NFKC-normalised and put through Argon2id (64 MiB, 3 passes) with salt = first 16 bytes of SHA-256("vaultnotes/v1/chosen-sk/" + vault id). The first 16 bytes of the result take the place of the 128 random bits, so the vault format is unchanged. The stretching matters because the Secret Key otherwise enters only at the fast HKDF step. Text starting with `V1` is always read as a generated key.
 
 **Quantum resistance.** Vaults, packages, sync data and passphrase archives use only symmetric cryptography and hashing, for which no practical quantum attack is known. Personal keys and signatures (P-256) are not resistant, and the live device-to-device link depends on the browser's DTLS, which is not assumed to be.
 

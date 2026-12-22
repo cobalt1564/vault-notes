@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-xgbUm0D57XAXLNCc+bcjOUSASJdl77Ffj7z2mVpUyd4=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-jquNB5R+kffCDPjnKldtRnHt6/qbkmEGQIMcxXW0Nfk=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-2e1opg9zHn/x2OcpopQzUO2uv7Fbck+Ba1mbLjs3hXY=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-jquNB5R+kffCDPjnKldtRnHt6/qbkmEGQIMcxXW0Nfk=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-FbDXV+J751OlePdCJu93j8dVQoGj1BX7ikYBiD+7O14=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -61,7 +61,7 @@ label>input,label>select{color:var(--ink);font-size:1rem}
 .vault .name{font-weight:600;font-size:1.05rem;overflow-wrap:anywhere}
 .pill{display:inline-block;font-size:.75rem;border:1px solid currentColor;border-radius:99px;padding:.05rem .5rem}
 .notice{border-left:3px solid var(--warn);background:var(--sunk);padding:.6rem .8rem;border-radius:0 8px 8px 0;font-size:.9rem}
-.sk{font:600 1.1rem/1.5 var(--mono);letter-spacing:.04em;background:var(--sunk);border:1px dashed var(--line);border-radius:8px;padding:.8rem;overflow-wrap:anywhere;text-align:center}
+.sk{font:600 1.1rem/1.5 var(--mono);letter-spacing:.04em;background:var(--sunk);border:1px dashed var(--line);border-radius:8px;padding:.8rem;overflow-wrap:anywhere;white-space:pre-wrap;text-align:center}
 .meter{height:6px;border-radius:3px;background:var(--sunk);overflow:hidden}
 .meter>i{display:block;height:100%;background:var(--bad);width:0;transition:width .15s}
 .check{display:flex;gap:.5rem;align-items:flex-start;color:var(--ink);font-size:.95rem}
@@ -280,25 +280,26 @@ const VN = (() => {
 
   // ---- vault lifecycle ----
   // A Secret Key can also be words the user chose. Those are far easier to guess than 128 random bits, so they are first put through
-  // Argon2id with a salt tied to the vault; the result is an ordinary 128-bit Secret Key and everything after this point is the same.
+  // Argon2id with a salt tied to the vault; the result stands in for the 128 random bits. That is internal: what is stored, shown and typed is the user's own text.
   // Text is read as a generated key when it starts with V1, or is 26 unbroken characters that decode as one.
   async function skResolve(text, vaultId) {
     const s = String(text || '').trim(), looks = /^v1[-\s]/i.test(s) || /^v1[0-9a-z]{26}$/i.test(s);
-    if (looks) return { bytes: skDecode(s), custom: false };
-    if (/^[0-9a-z]{5}([-\s][0-9a-z]{5}){4}[-\s][0-9a-z]$/i.test(s) || (/^[0-9a-z]{26}$/i.test(s) && /\d/.test(s))) { try { return { bytes: skDecode(s), custom: false }; } catch (e) {} }
+    const std = () => { const bytes = skDecode(s); return { bytes, custom: false, text: skEncode(bytes) }; };
+    if (looks) return std();
+    if (/^[0-9a-z]{5}([-\s][0-9a-z]{5}){4}[-\s][0-9a-z]$/i.test(s) || (/^[0-9a-z]{26}$/i.test(s) && /\d/.test(s))) { try { return std(); } catch (e) {} }
     if (!s) throw new Error('Enter the Secret Key.');
     const salt = new Uint8Array(await subtle.digest('SHA-256', enc.encode('vaultnotes/v1/chosen-sk/' + vaultId))).slice(0, 16);
-    return { bytes: (await stretch(s, { ...ARGON_PARAMS, salt })).slice(0, 16), custom: true };
+    return { bytes: (await stretch(s, { ...ARGON_PARAMS, salt })).slice(0, 16), custom: true, text: s };
   }
   async function chosenSK(text, vaultId) {
     const r = await skResolve(text, vaultId);
     if (!r.custom && !/^v1/i.test(String(text).trim())) throw new Error('That has the same shape as a generated key. Add or remove a character.');
-    return r.bytes;
+    return r;
   }
   async function createVault(name, pass, opts = {}) {
-    const id = uuid(), mk = rand(32), skBytes = opts.skText ? await chosenSK(opts.skText, id) : rand(16);
+    const id = uuid(), mk = rand(32), own = opts.skText ? await chosenSK(opts.skText, id) : null, skBytes = own ? own.bytes : rand(16);
     const header = await makeHeader(id, pass, skBytes, mk, opts.kdf || (opts.iter ? { alg: PBKDF, iter: opts.iter } : null));
-    const vault = { id, name, created: Date.now(), header, sk: skEncode(skBytes), settings: { autoLock: 5 } };
+    const vault = { id, name, created: Date.now(), header, sk: own ? own.text : skEncode(skBytes), settings: { autoLock: 5 } };
     return { vault, session: await sessionFromMK(id, mk) };
   }
   async function openVault(vault, pass, skString) {
@@ -310,17 +311,17 @@ const VN = (() => {
     return sessionFromMK(vault.id, mk);
   }
   async function changePassphrase(vault, session, newPass) {
-    return makeHeader(vault.id, newPass, skDecode(vault.sk), session.mk, kdfParams(vault.header.kdf));
+    return makeHeader(vault.id, newPass, (await skResolve(vault.sk, vault.id)).bytes, session.mk, kdfParams(vault.header.kdf));
   }
   async function changeSecretKey(vault, session, pass, skText) {
-    const skBytes = skText ? await chosenSK(skText, vault.id) : rand(16);
+    const own = skText ? await chosenSK(skText, vault.id) : null, skBytes = own ? own.bytes : rand(16);
     const header = await makeHeader(vault.id, pass, skBytes, session.mk, kdfParams(vault.header.kdf));
-    return { header, sk: skEncode(skBytes) };
+    return { header, sk: own ? own.text : skEncode(skBytes) };
   }
   // re-lock the same master key under Argon2id (the passphrase and Secret Key stay the same)
   async function upgradeKdf(vault, session, pass) {
     if (!argon2) throw new Error('Argon2id is not able to run on this page.');
-    return makeHeader(vault.id, pass, skDecode(vault.sk), session.mk, { ...ARGON_PARAMS });
+    return makeHeader(vault.id, pass, (await skResolve(vault.sk, vault.id)).bytes, session.mk, { ...ARGON_PARAMS });
   }
   function closeSession(session) { if (session && session.mk) session.mk.fill(0); }
 
@@ -1608,7 +1609,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.25.0';
+const APP_VERSION = '0.25.2';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1885,7 +1886,7 @@ async function initArgon() {
 }
 function recoverySheet(v) {
   return ['VAULT NOTES RECOVERY SHEET', '==========================', '', 'Vault name:  ' + v.name, 'Created:     ' + new Date(v.created).toDateString(), '',
-    'Secret Key:  ' + (S.sk || v.sk), v.skChosen ? '             (or type the Secret Key you chose yourself; either opens the vault)' : null, '', v.hint ? 'Hint:        ' + v.hint : null, v.dropboxKey ? 'Dropbox app key: ' + v.dropboxKey + '   (needed to connect a new device to Dropbox sync)' : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
+    'Secret Key:  ' + (S.sk || v.sk), v.skChosen ? '             (chosen by you: type it exactly, capitals and spaces included)' : null, '', v.hint ? 'Hint:        ' + v.hint : null, v.dropboxKey ? 'Dropbox app key: ' + v.dropboxKey + '   (needed to connect a new device to Dropbox sync)' : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
     'TO OPEN THIS VAULT ON A NEW DEVICE', '1. Open the Vault Notes app (a single HTML file) in any modern browser.',
     '2. Choose "Import package" and pick the backup file for this vault.', '3. Enter the Secret Key above and the passphrase.', '',
     'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
@@ -2128,7 +2129,7 @@ function viewRecovery() {
   const go = h('button', { class: 'btn primary', id: 'rc-go', disabled: true, onclick: () => enterVault(v, S.session) }, 'Open my vault');
   const chk = h('input', { type: 'checkbox', id: 'rc-chk', onchange: e => { go.disabled = !e.target.checked; } });
   return h('main', { class: 'screen' }, h('h1', { text: 'Save your Secret Key' }),
-    h('p', { class: 'muted', text: (v.skChosen ? 'This is the Secret Key you chose, turned into its standard form. You can type either one to open the vault. ' : 'This key was just generated on this device. ') + 'Together with your password it unlocks "' + v.name + '". You will need it to open the vault on any other device or to restore a backup.' }),
+    h('p', { class: 'muted', text: (v.skChosen ? 'This is the Secret Key you chose. Capitals and spaces count. ' : 'This key was just generated on this device. ') + 'Together with your password it unlocks "' + v.name + '". You will need it to open the vault on any other device or to restore a backup.' }),
     h('div', { class: 'card' }, h('div', { class: 'sk', id: 'rc-sk', text: v.sk }),
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
         h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'))),
@@ -2179,7 +2180,7 @@ function viewUnlock() {
   form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
     let skStr = sk ? sk.value : v.sk;
     if (!sk && strict) skStr = await VN.bioUnwrapSK(v.id, v.bio.skBox, await Bio.prf(v.bio));
-    const key = await VN.skResolve(skStr, v.id); skStr = VN.skEncode(key.bytes);
+    const key = await VN.skResolve(skStr, v.id); skStr = key.text;
     const session = await VN.openVault(v, pass.value, skStr);
     if (sk && !strict && !v.forgetSK) { v.sk = skStr; v.skChosen = key.custom; }
     if (v.bio) v.bio.lastPass = Date.now();
@@ -2716,7 +2717,7 @@ async function openSettings() {
     if (wasStrict) delete v.bio;       // the old key was the one locked behind biometrics
     v.header = nk.header; v.sk = v.forgetSK ? null : nk.sk; S.sk = nk.sk; await Store.putVault(v); await touchMeta();
     if (wasStrict) toast('Biometric unlock was turned off because it guarded the old key. Set it up again in Settings.');
-    return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: S.sk }), v.skChosen ? h('p', { class: 'small muted', text: 'This is the standard form of the key you chose. Either one opens the vault.' }) : null,
+    return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: S.sk }), v.skChosen ? h('p', { class: 'small muted', text: 'This is the key you chose. Capitals and spaces count.' }) : null,
       h('div', { class: 'notice', text: 'Save this now and destroy the old recovery sheet. Backup packages made before this moment still need the old key, so export a fresh package too.' }),
       h('label', { class: 'check', for: 'newsk-ok' }, h('input', { type: 'checkbox', id: 'newsk-ok', onchange: e => { $('#newsk-done').disabled = !e.target.checked; } }), 'I have saved the new Secret Key somewhere other than this device.'),
       h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
@@ -3464,8 +3465,10 @@ function adoptLink(link) {
     if (F.byed) toast('The other device disconnected.');
     F.link = null; F.offer = null; keepAwake(false); if (F.textAck) F.textAck.reject(new Error('The connection to the other device closed.'));
     const err = new Error('The connection to the other device closed.');
-    if (F.out) { F.out.accepted.reject(err); F.out.finished.reject(err); }
-    if (F.inc) failIncoming(err);
+    // marked here and now: the devices can be connected again before the transfer code gets round to noticing the drop
+    const lost = !!F.dropped;
+    if (F.out) { F.out.lost = lost; F.out.accepted.reject(err); F.out.finished.reject(err); }
+    if (F.inc) { F.inc.lost = lost; failIncoming(err); }
     renderFiles();
   });
   link.send({ t: 'x-hello', proto: 1, id: ME, name: meetName() }).catch(() => {});
@@ -3475,14 +3478,16 @@ function adoptLink(link) {
 function disconnectFiles() { const l = F.link; if (!l) return; l.send({ t: 'x-bye' }).catch(() => {}); setTimeout(() => l.close(), 250); }
 async function failIncoming(e) {
   const inc = F.inc; F.inc = null;
-  if (inc && inc.cur) { try { await inc.cur.w.abort(); } catch (x) {} }
-  if (inc && !F.link && F.dropped) {        // lost connection, not a fault in the files: keep the place so the sender can carry on
+  if (inc && inc.lost) {        // lost connection, not a fault in the files: keep the place so the sender can carry on
     F.resumeIn = { id: inc.id, sink: inc.sink, names: inc.names, peer: F.lastPeer || null, first: true, at: Date.now() };
+    if (inc.cur) { try { await inc.cur.w.abort(); } catch (x) {} }
+    if (F.inc) return;          // the rest is already arriving
     const n = inc.names.length;
     F.busy = false; fstatus('', 0, 0);
     F.result = { at: 'send', paused: true, text: 'The connection was lost part-way. ' + n + ' file' + (n === 1 ? '' : 's') + ' arrived intact so far, in ' + inc.sink.where + '. The rest carries on by itself as soon as the two devices are connected again.', files: n ? inc.names.slice() : undefined, kept: inc.sink.kept };
     return renderFiles();
   }
+  if (inc && inc.cur) { try { await inc.cur.w.abort(); } catch (x) {} }
   if (inc && F.link) F.link.send({ t: 'x-fail', id: inc.id, why: (e && e.message) || 'failed' }).catch(() => {});
   F.busy = false; fstatus('', 0, 0); toast((e && e.message) || 'Receiving did not finish.'); renderFiles();
 }
@@ -3522,13 +3527,13 @@ async function onFilesMsg(m) {
       F.resumeIn = null; F.busy = true; F.at = 'send'; F.result = null;
       F.inc = { id: String(m.id), sealed: !!m.sealed, total: m.total > 0 ? m.total : 0, files: m.files.map(f => ({ path: Arc.safePath(f.path), size: f.size > 0 ? f.size : 0 })), sink: ri.sink, got: 0, acked: 0, names: ri.names, cur: null, first: ri.first };
       renderFiles(); fstatus('Carrying on receiving…', 0, F.inc.total);
-      return link.send({ t: 'x-accept', id: m.id });
+      return link.send({ t: 'x-accept', id: m.id, have: ri.names.length });          // a "got it" can be lost in the drop, so say what is already here
     }
     F.resumeIn = null;
     F.offer = { id: String(m.id), sealed: !!m.sealed, total: m.total > 0 ? m.total : 0, files: m.files.map(f => ({ path: Arc.safePath(f.path), size: f.size > 0 ? f.size : 0 })) };
     if (F.result && F.result.at === 'send') F.result = null; renderFiles(); if (!onSend()) toast('Another device wants to send you files. Open the Send tab.');
   }
-  else if (m.t === 'x-accept' && out) out.accepted.resolve();
+  else if (m.t === 'x-accept' && out) out.accepted.resolve(m.have);
   else if (m.t === 'x-decline' && out) out.accepted.reject(new Error(m.why === 'busy' ? 'The other device is busy with another transfer.' : 'The other device declined the files.'));
   else if (m.t === 'x-ack' && out) out.acked = m.n;
   else if (m.t === 'x-got' && out) out.got = Math.max(out.got, (m.i | 0) + 1);
@@ -3581,8 +3586,9 @@ async function sendPicked(auto) {
   F.busy = true; F.at = 'send'; F.result = null; renderFiles(); fstatus(re ? 'Carrying on with the transfer…' : 'Waiting for the other device to accept…', 0, 0);
   try {
     await link.send({ t: 'x-offer', id: out.id, sealed, total, resume: re ? re.id : undefined, files: sources.map(x => ({ path: x.path, size: x.size })) });
-    await out.accepted.promise;
-    for (let i = 0; i < sources.length; i++) {
+    const have = await out.accepted.promise, skip = re && Number.isInteger(have) ? Math.max(0, Math.min(sources.length, have - re.done)) : 0;
+    out.got = skip;
+    for (let i = skip; i < sources.length; i++) {
       await link.send({ t: 'x-file', id: out.id, i });
       const fp = Arc.fingerprint();
       for await (const piece of sources[i].stream()) {
@@ -3601,7 +3607,7 @@ async function sendPicked(auto) {
     F.result = { at: 'send', text: 'Sent ' + all + ' file' + (all > 1 ? 's' : '') + (sealed ? ', encrypted,' : '') + ' and the other device confirmed ' + (sealed ? 'it' : 'each one') + ' arrived intact.' + (re ? ' The connection dropped part-way and the transfer carried on after reconnecting.' : '') }; F.picked = []; F.retry = null;
   } catch (e) {
     if (link.open) link.send({ t: 'x-fail', id: out.id, why: (e && e.message) || 'failed' }).catch(() => {});
-    if (!link.open && F.dropped) {          // the connection went, nobody cancelled: keep what is left and carry on when it is back
+    if (out.lost) {          // the connection went, nobody cancelled: keep what is left and carry on when it is back
       const done = sealed ? 0 : out.got, allCount = re ? re.total : count, before = re ? re.done : 0;
       if (!sealed) F.picked = F.picked.slice(done);
       F.retry = { peer: link.peer || null, id: out.id, sealed: sealed ? sealedWith : null, total: allCount, done: before + done, at: Date.now(), on: null };
@@ -3609,6 +3615,7 @@ async function sendPicked(auto) {
     } else { F.retry = null; toast((e && e.message) || 'Sending did not finish.'); }
   }
   F.out = null; F.busy = false; fstatus('', 0, 0); renderFiles();
+  if (F.retry && F.link) resumeSoon(F.link);          // already connected again
 }
 // ---- text: straight to the paired device, or as an encrypted block to paste anywhere ----
 const ARMOR = ['-----VAULT NOTES ENCRYPTED TEXT-----', '-----END VAULT NOTES ENCRYPTED TEXT-----'];

@@ -128,10 +128,11 @@ function fakeDropbox() {
   const parts = [1, 2, 3, 4, 5, 6].map(i => ({ name: 'part' + i + '.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(2000000, i) }));
   await A.page.setInputFiles('#f-add', parts);
   await B.page.evaluate(() => { const iv = setInterval(() => { if (F.inc && F.inc.names.length >= 2 && F.link) { clearInterval(iv); F.link.drop(); } }, 1); });
+  await A.page.evaluate(() => { const iv = setInterval(() => { if (F.result && F.result.paused) { clearInterval(iv); window.__pause = { left: F.picked.length, text: F.result.text }; } }, 1); });
   await A.page.click('#f-send'); await B.page.waitForSelector('#f-accept'); await B.page.click('#f-accept');
-  await A.page.waitForFunction(() => F.result && F.result.paused, null, { timeout: 30000 }); await B.page.waitForFunction(() => (F.result && F.result.paused) || F.inc, null, { timeout: 30000 });
-  const left = await A.page.evaluate(() => F.picked.length); assert(left >= 1 && left <= 4, 'files that fully arrived are not queued again: ' + left + ' left');
-  assert((await A.page.evaluate(() => F.result.text)).includes('carries on by itself'));
+  // looked at from inside the page: a quick reconnect can end the pause before the test would see it
+  await A.page.waitForFunction(() => window.__pause, null, { timeout: 30000 }); const { left, text: pausedText } = await A.page.evaluate(() => window.__pause);
+  assert(left >= 1 && left <= 4, 'files that fully arrived are not queued again: ' + left + ' left'); assert(pausedText.includes('carries on by itself'));
   await B.page.waitForFunction(() => (document.querySelector('#f-result')?.textContent || '').includes('Received 6 files'), null, { timeout: 120000 });
   await A.page.waitForFunction(() => (document.querySelector('#f-result')?.textContent || '').includes('Sent 6 files'), null, { timeout: 30000 });
   assert((await A.page.textContent('#f-result')).includes('carried on after reconnecting')); assert((await B.page.textContent('#f-result')).includes('carried on after reconnecting'));
@@ -139,6 +140,16 @@ function fakeDropbox() {
   assert.deepStrictEqual(arrived.sort(), [1, 2, 3, 4, 5, 6].map(i => 'part' + i + '.bin:2000000:' + i + ':' + i + ':true'), 'each file arrived once, whole and correct');
   assert.strictEqual(await A.page.evaluate(() => F.picked.length + (F.retry ? 1 : 0)), 0); assert.strictEqual(await B.page.evaluate(() => F.resumeIn), null);
   step('a transfer interrupted by a lost connection pauses on both devices, reconnects, and finishes without sending completed files again');
+
+  // the same, with the sender slow to notice: its next piece is held up until after the devices are connected again
+  await A.page.click('#f-clear').catch(() => {}); await A.page.evaluate(() => { F.picked = []; F.result = null; renderFiles(); }); await B.page.evaluate(() => { F.result = null; renderFiles(); });
+  await A.page.setInputFiles('#f-add', parts);
+  await A.page.evaluate(() => { const l = F.link, send = l.sendBytes; let n = 0; l.sendBytes = async b => { if (++n === 300) { l.drop(); await new Promise(r => { const iv = setInterval(() => { if (F.link && F.link !== l) { clearInterval(iv); setTimeout(r, 1500); } }, 20); }); throw new Error('The connection to the other device closed.'); } return send(b); }; });
+  await A.page.click('#f-send'); await B.page.waitForSelector('#f-accept'); await B.page.click('#f-accept');
+  await B.page.waitForFunction(() => (document.querySelector('#f-result')?.textContent || '').includes('Received 6 files'), null, { timeout: 90000 });
+  await A.page.waitForFunction(() => (document.querySelector('#f-result')?.textContent || '').includes('Sent 6 files'), null, { timeout: 30000 });
+  assert.deepStrictEqual(await B.page.evaluate(() => F.result.kept.map(k => k.path + ':' + k.blob.size).sort()), [1, 2, 3, 4, 5, 6].map(i => 'part' + i + '.bin:2000000'), 'nothing arrives twice, even when the last "got it" was lost');
+  step('a transfer still carries on when the devices reconnect before the sender has noticed the drop');
 
   // ---- a tampered note is still usable but no longer counts as verified; an offline device cannot be dialled ----
   await A.page.click('#f-disconnect'); await B.page.waitForSelector('#f-connect'); await A.page.waitForSelector('#f-connect');
