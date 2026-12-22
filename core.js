@@ -117,14 +117,30 @@ const VN = (() => {
   }
 
   // ---- vault lifecycle ----
+  // A Secret Key can also be words the user chose. Those are far easier to guess than 128 random bits, so they are first put through
+  // Argon2id with a salt tied to the vault; the result is an ordinary 128-bit Secret Key and everything after this point is the same.
+  // Text is read as a generated key when it starts with V1, or is 26 unbroken characters that decode as one.
+  async function skResolve(text, vaultId) {
+    const s = String(text || '').trim(), looks = /^v1[-\s]/i.test(s) || /^v1[0-9a-z]{26}$/i.test(s);
+    if (looks) return { bytes: skDecode(s), custom: false };
+    if (/^[0-9a-z]{5}([-\s][0-9a-z]{5}){4}[-\s][0-9a-z]$/i.test(s) || (/^[0-9a-z]{26}$/i.test(s) && /\d/.test(s))) { try { return { bytes: skDecode(s), custom: false }; } catch (e) {} }
+    if (!s) throw new Error('Enter the Secret Key.');
+    const salt = new Uint8Array(await subtle.digest('SHA-256', enc.encode('vaultnotes/v1/chosen-sk/' + vaultId))).slice(0, 16);
+    return { bytes: (await stretch(s, { ...ARGON_PARAMS, salt })).slice(0, 16), custom: true };
+  }
+  async function chosenSK(text, vaultId) {
+    const r = await skResolve(text, vaultId);
+    if (!r.custom && !/^v1/i.test(String(text).trim())) throw new Error('That has the same shape as a generated key. Add or remove a character.');
+    return r.bytes;
+  }
   async function createVault(name, pass, opts = {}) {
-    const id = uuid(), skBytes = rand(16), mk = rand(32);
+    const id = uuid(), mk = rand(32), skBytes = opts.skText ? await chosenSK(opts.skText, id) : rand(16);
     const header = await makeHeader(id, pass, skBytes, mk, opts.kdf || (opts.iter ? { alg: PBKDF, iter: opts.iter } : null));
     const vault = { id, name, created: Date.now(), header, sk: skEncode(skBytes), settings: { autoLock: 5 } };
     return { vault, session: await sessionFromMK(id, mk) };
   }
   async function openVault(vault, pass, skString) {
-    const skBytes = skDecode(skString);
+    const skBytes = (await skResolve(skString, vault.id)).bytes;
     const kek = await deriveKEK(pass, skBytes, vault.header, vault.id);
     let mk;
     try { mk = await gcmDec(kek, vault.header.mk, 'mk|' + vault.id); }
@@ -134,8 +150,8 @@ const VN = (() => {
   async function changePassphrase(vault, session, newPass) {
     return makeHeader(vault.id, newPass, skDecode(vault.sk), session.mk, kdfParams(vault.header.kdf));
   }
-  async function changeSecretKey(vault, session, pass) {
-    const skBytes = rand(16);
+  async function changeSecretKey(vault, session, pass, skText) {
+    const skBytes = skText ? await chosenSK(skText, vault.id) : rand(16);
     const header = await makeHeader(vault.id, pass, skBytes, session.mk, kdfParams(vault.header.kdf));
     return { header, sk: skEncode(skBytes) };
   }
@@ -290,7 +306,7 @@ const VN = (() => {
     }));
   }
 
-  return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
+  return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, skResolve, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
     sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage,
     stretch, defaultKdf, signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
 })();

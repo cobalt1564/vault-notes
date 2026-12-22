@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.24.4** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.25.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -17,8 +17,8 @@ Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.co
 | Storage | Browser IndexedDB on each device, treated as a working copy. Durable copies are Dropbox sync, the automatic backup file on desktop, and exported packages. |
 | Vaults | Each vault is self-contained: own passphrase, own Secret Key, own data, opened independently. |
 | Legacy | A separate Legacy vault with its own Secret Key, so its recovery sheet opens nothing else. |
-| Secret Key | 128 random bits generated on the device, combined with the passphrase. Remembered per device after first entry. |
-| Passphrase | Spaces allowed and significant. Unicode normalised (NFKC). Minimum strength enforced. |
+| Secret Key | 128 random bits generated on the device by default, or text the user chooses. Combined with the passphrase. Remembered per device after first entry. |
+| Passphrase | Spaces allowed and significant. Unicode normalised (NFKC). No minimum strength: weak choices are allowed after one warning (since 0.25.0). |
 | Key derivation | Argon2id (64 MiB, 3 passes) for new vaults; PBKDF2 vaults upgrade in place. |
 | Hint | Optional per vault, stored unencrypted, shown on the unlock screen. |
 | Unlock options | Passphrase; biometrics; biometrics + PIN; biometrics + passphrase. Per vault, per device. |
@@ -54,6 +54,10 @@ AES, HKDF, HMAC and PBKDF2 come from the browser's Web Crypto. Argon2id comes fr
 5. Every item gets a fresh random 256-bit key, wrapped by `wrapKey`, and is encrypted with AES-256-GCM. Vault id, item id and item type are bound in as authenticated data.
 
 Changing the passphrase, Secret Key or derivation method re-encrypts only the master key.
+
+**Chosen Secret Key.** The text is trimmed, NFKC-normalised and put through Argon2id (64 MiB, 3 passes) with salt = first 16 bytes of SHA-256("vaultnotes/v1/chosen-sk/" + vault id). The first 16 bytes of the result are the Secret Key, so the vault format is unchanged. The stretching matters because the Secret Key otherwise enters only at the fast HKDF step. Text starting with `V1` is always read as a generated key.
+
+**Quantum resistance.** Vaults, packages, sync data and passphrase archives use only symmetric cryptography and hashing, for which no practical quantum attack is known. Personal keys and signatures (P-256) are not resistant, and the live device-to-device link depends on the browser's DTLS, which is not assumed to be.
 
 **Biometric unlock** uses a passkey with the WebAuthn PRF extension. Biometrics: `HKDF(prf)` wraps MK. Biometrics + PIN: `HKDF(prf ‖ PBKDF2(PIN))` wraps MK. Biometrics + passphrase: `HKDF(prf)` wraps the Secret Key, which is removed from readable storage. The first two modes require the passphrase every 14 days.
 
@@ -99,7 +103,7 @@ Uses the browser's File System Access feature (Chrome and Edge on desktop). The 
 - Header values outside sane bounds are refused before any work is done. Paths are cleaned on writing and again on reading so nothing lands outside the chosen folder. Duplicate names get a numbered suffix.
 - If opening fails part-way, the half-written file is removed and the complete ones are reported.
 
-**Zip.** zip.js 2.8.61 with the browser's own compression and no background workers. Encrypted zips use the WinZip AES-256 scheme (PBKDF2-SHA1, 1000 rounds), so a passphrase of at least about 65 bits is enforced. "Names hidden" stores a plain zip as the single entry `contents.zip` of an encrypted zip. Reading also handles the older ZipCrypto scheme.
+**Zip.** zip.js 2.8.61 with the browser's own compression and no background workers. Encrypted zips use the WinZip AES-256 scheme (PBKDF2-SHA1, 1000 rounds), so a passphrase under about 65 bits brings up a warning. "Names hidden" stores a plain zip as the single entry `contents.zip` of an encrypted zip. Reading also handles the older ZipCrypto scheme.
 
 **Direct transfer.** Same pairing and WebRTC channel as device-to-device sync. Messages: offer (file list), accept or decline, then per file a header, raw 16 KiB frames and an end marker carrying a fingerprint (SHA-256 of each 1 MiB piece, then SHA-256 of those). The receiver acknowledges bytes written and the sender keeps at most 8 MiB unacknowledged, so a slow disk cannot be overrun. One transfer at a time; either side may send. "Keep encrypted" streams a `.vnfiles` archive made on the fly.
 

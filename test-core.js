@@ -13,6 +13,9 @@ const fails = async (p, label) => { let ok = false; try { await p; } catch (e) {
   }
   assert.throws(() => VN.skDecode('V1-123'));
 
+  // a chosen Secret Key needs Argon2id, and says so where it is missing
+  await fails(VN.createVault('X', 'p', { skText: 'my own key' }), 'a chosen key without Argon2');
+
   // without Argon2 supplied, new vaults fall back to PBKDF2 and Argon2 vaults refuse to open
   const t0 = Date.now();
   const { vault, session } = await VN.createVault('Personal', 'correct horse battery staple');
@@ -26,6 +29,21 @@ const fails = async (p, label) => { let ok = false; try { await p; } catch (e) {
   const ref = Buffer.from(await argon({ password: enc.encode('correct horse battery staple'), salt: Uint8Array.from({ length: 16 }, (_, i) => i), m: 65536, t: 3, p: 1 })).toString('hex');
   assert.strictEqual(ref, '0d1a3c6523c8f06e4e0af9c515aa5b5448cfebd6838f2d52c3d8b6ef8ddc3c2e', 'Argon2id output differs from the reference');
   VN.setArgon2(argon);
+  {
+    // Secret Keys the user chose: turned into a standard key by Argon2id with a salt tied to the vault; either form opens it
+    const own = 'Grandad\u2019s red Shed 47', p = 'x', { vault: v } = await VN.createVault('Own', p, { skText: '  ' + own + ' ' });
+    assert(/^V1-/.test(v.sk)); await VN.openVault(v, p, own); await VN.openVault(v, p, v.sk); await VN.openVault(v, p, v.sk.slice(3)); await VN.openVault(v, p, v.sk.toLowerCase().replace(/-/g, ''));
+    await fails(VN.openVault(v, p, own.toLowerCase()), 'capitals count'); await fails(VN.openVault(v, 'y', own), 'wrong password'); await fails(VN.openVault(v, p, ''), 'no key');
+    const salt = require('crypto').createHash('sha256').update('vaultnotes/v1/chosen-sk/' + v.id).digest().subarray(0, 16);
+    const want = Buffer.from(await argon({ password: enc.encode(own.normalize('NFKC')), salt, m: 65536, t: 3, p: 1 })).subarray(0, 16);
+    assert(want.equals(Buffer.from(VN.skDecode(v.sk))), 'matches an independent calculation');
+    assert.notStrictEqual((await VN.createVault('Own2', p, { skText: own })).vault.sk, v.sk, 'the same words give a different key in another vault');
+    const s = await VN.openVault(v, p, own), nk = await VN.changeSecretKey(v, s, p, 'second choice'); await VN.openVault({ ...v, header: nk.header }, p, 'second choice'); await fails(VN.openVault({ ...v, header: nk.header }, p, own), 'the old key after a change');
+    const gen = VN.skEncode(VN.rand(16)); assert.strictEqual(VN.skEncode((await VN.changeSecretKey(v, s, p, gen), VN.skDecode((await VN.changeSecretKey(v, s, p, gen)).sk))), gen, 'a pasted generated key is used as it is');
+    await fails(VN.changeSecretKey(v, s, p, 'V1-oops'), 'a mistyped generated key is not taken as a chosen one');
+    let shape = 0; for (let i = 0; i < 40; i++) { const t = 'mypasswordisverylong2026' + 'abcdefgh'[i % 8] + 'jkmnp'[i % 5]; const r = await VN.skResolve(t, v.id); if (!r.custom) { shape++; await fails(VN.changeSecretKey(v, s, p, t), 'text shaped like a generated key'); break; } }
+    assert(shape, 'the look-alike case was exercised');
+  }
   const t1 = Date.now();
   const av = await VN.createVault('Argon', 'correct horse battery staple');
   console.log('create (Argon2id, 64 MiB x3):', Date.now() - t1, 'ms');

@@ -177,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.24.4';
+const APP_VERSION = '0.25.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -380,8 +380,7 @@ const touchMeta = async () => { changed(); await Sync.touchMeta(ctx()); queueSyn
 const WORDSET = new Set(WORDS);
 function strength(p) {
   const low = p.toLowerCase();
-  if (p.length < 10) return { bits: 0, label: 'Too short. Use at least 10 characters; four or more random words is better.', ok: false };
-  if (COMMON.some(c => low.includes(c))) return { bits: 10, label: 'Contains a very common password.', ok: false };
+  if (!p) return { bits: 0, label: '', ok: false };
   const run = s => { let up = true, down = true, same = true; for (let i = 1; i < s.length; i++) { const d = s.charCodeAt(i) - s.charCodeAt(i - 1); if (d !== 1) up = false; if (d !== -1) down = false; if (d !== 0) same = false; } return s.length > 1 && (up || down || same); };
   const seen = new Set(); let bits = 0;
   for (const r of p.match(/[A-Za-z]+|\d+|[^A-Za-z\d]+/g) || []) {
@@ -395,10 +394,53 @@ function strength(p) {
     else { const t = r.replace(/\s/g, ''); if (t.length) bits += (run(t) || new Set(t).size === 1) ? 5 + (t.length - 1) : t.length * 5; }
   }
   bits = Math.min(bits, new Set(p).size * 6);
-  if (bits < 40) return { bits, label: 'Too easy to guess. Add more random words or characters; a word with a year and a symbol is not enough.', ok: false };
-  if (bits < 65) return { bits, label: 'Fair. Six random words would make it strong.', ok: true };
-  if (bits < 90) return { bits, label: 'Good.', ok: true };
-  return { bits, label: 'Strong.', ok: true };
+  if (COMMON.some(c => low.includes(c))) { bits = Math.min(bits, 10); return { bits, label: 'Weak: contains a very common password.', ok: false }; }
+  return { bits, label: grade(bits) + '.' + (bits < 40 ? ' Add more random words or characters.' : ''), ok: bits >= 40 };
+}
+const grade = bits => bits < 40 ? 'Weak' : bits < 65 ? 'Fair' : bits < 90 ? 'Good' : 'Strong';
+const gradeColour = bits => bits < 40 ? 'var(--bad)' : bits < 65 ? 'var(--warn)' : 'var(--good)';
+const sameText = (a, b) => a.trim().normalize('NFKC') === b.trim().normalize('NFKC');
+// Weak choices are allowed. The first press says what is wrong and turns the button into "Use it anyway"; the second goes ahead.
+function weakGate(btn) {
+  const label = btn.textContent, note = h('div', { class: 'notice', id: 'weak-note', role: 'alert', hidden: true }); let agreed = null;
+  return { note, reset() { if (agreed === null) return; agreed = null; note.hidden = true; btn.textContent = label; },
+    pass(key, warnings) {
+      if (!warnings.length || agreed === key) return true;
+      agreed = key; note.textContent = warnings.join(' ') + ' You can go ahead if you are happy with that.'; note.hidden = false; btn.textContent = 'Use it anyway'; return false;
+    } };
+}
+function meterLine(id, title) {
+  const bar = h('i'), text = h('div', { class: 'small', id });
+  return { el: h('div', { class: 'stack', style: 'gap:.2rem' }, h('div', { class: 'small muted', text: title }), h('div', { class: 'meter' }, bar), text),
+    set(bits, label) { bar.style.width = Math.min(100, bits) + '%'; bar.style.background = gradeColour(bits); text.textContent = label; } };
+}
+// The two situations that matter for a vault. The Secret Key normally sits on the device, so there the password stands alone.
+// `chooser` (optional) lets the Secret Key be typed instead of generated.
+function vaultMeter() {
+  const dev = meterLine('m-device', 'If someone gets into your device: password only'), copy = meterLine('m-copy', 'If someone gets your Dropbox or backup file: password and Secret Key together');
+  return { el: h('div', { class: 'stack', style: 'gap:.5rem' }, dev.el, copy.el), set(pass, key) {
+    const p = strength(pass), k = key === null ? 128 : key && pass && sameText(key, pass) ? 0 : strength(key).bits, sum = pass ? p.bits + k : 0;
+    dev.set(p.bits, pass ? p.label : 'Nothing typed yet.');
+    copy.set(sum, pass ? grade(sum) + ', about ' + Math.round(sum) + ' bits.' + (sum < 65 ? ' Aim for 65 or more.' : '') : 'Nothing typed yet.');
+    return { pass: p, key: k, sum };
+  } };
+}
+function keyChooser(onchange) {
+  const own = h('input', { type: 'checkbox', id: 'sk-own' }), text = h('input', { id: 'sk-text', class: 'mono', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', placeholder: 'Your own Secret Key' });
+  const line = h('div', { class: 'small', id: 'sk-meter' }), box = h('div', { class: 'stack', style: 'gap:.4rem', hidden: true }, h('label', {}, 'Your Secret Key (capitals and spaces count)', text), line,
+    h('p', { class: 'small muted', text: 'A generated key is 128 random bits, which nobody can guess. One you make up is nearly always weaker, and it protects your Dropbox copy and backups. Do not reuse your password.' }));
+  const get = () => own.checked ? text.value.trim() : null;
+  const upd = () => { box.hidden = !own.checked; const t = get(); line.textContent = t ? 'Secret Key: ' + strength(t).label : ''; onchange(); };
+  own.addEventListener('change', () => { upd(); if (own.checked) text.focus(); }); text.addEventListener('input', upd);
+  return { get, el: !S.argon ? null : h('div', { class: 'stack', style: 'gap:.4rem' }, h('label', { class: 'check', for: 'sk-own' }, own, 'Choose my own Secret Key (advanced). Leave unticked to have a strong one generated.'), box) };
+}
+function vaultWarnings(r, pass, key, hintText) {
+  const w = [];
+  if (!r.pass.ok) w.push('That password is weak: anyone who gets into your device could guess it.');
+  if (key !== null) { if (sameText(key, pass)) w.push('The Secret Key is the same as the password, so it adds nothing.'); else if (r.key < 65) w.push('That Secret Key is much weaker than a generated one.'); }
+  if (r.sum < 65) w.push('Together they are not enough to protect a stolen Dropbox copy or backup.');
+  if (hintText && hintText.toLowerCase().includes(pass.toLowerCase())) w.push('Your hint gives the password away, and anyone can read it before unlocking.');
+  return w;
 }
 const kdfLabel = k => k.alg === VN.ARGON ? 'Argon2id (' + Math.round(k.m / 1024) + ' MiB, ' + k.t + ' passes)' : 'PBKDF2-HMAC-SHA-512 (' + k.iter.toLocaleString('en') + ' rounds)';
 async function initArgon() {
@@ -412,7 +454,7 @@ async function initArgon() {
 }
 function recoverySheet(v) {
   return ['VAULT NOTES RECOVERY SHEET', '==========================', '', 'Vault name:  ' + v.name, 'Created:     ' + new Date(v.created).toDateString(), '',
-    'Secret Key:  ' + (S.sk || v.sk), '', v.hint ? 'Hint:        ' + v.hint : null, v.dropboxKey ? 'Dropbox app key: ' + v.dropboxKey + '   (needed to connect a new device to Dropbox sync)' : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
+    'Secret Key:  ' + (S.sk || v.sk), v.skChosen ? '             (or type the Secret Key you chose yourself; either opens the vault)' : null, '', v.hint ? 'Hint:        ' + v.hint : null, v.dropboxKey ? 'Dropbox app key: ' + v.dropboxKey + '   (needed to connect a new device to Dropbox sync)' : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
     'TO OPEN THIS VAULT ON A NEW DEVICE', '1. Open the Vault Notes app (a single HTML file) in any modern browser.',
     '2. Choose "Import package" and pick the backup file for this vault.', '3. Enter the Secret Key above and the passphrase.', '',
     'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
@@ -614,43 +656,48 @@ function viewCreate() {
   const p1 = h('input', { id: 'cv-pass', type: 'password', autocomplete: 'new-password' });
   const p2 = h('input', { id: 'cv-pass2', type: 'password', autocomplete: 'new-password' });
   const hintIn = h('input', { id: 'cv-hint', maxlength: 120, autocomplete: 'off', placeholder: 'Optional' });
-  const bar = h('i'), hint = h('div', { class: 'small muted', text: 'Six or more random words works well.' });
-  const btn = h('button', { class: 'btn primary', type: 'submit', id: 'cv-go' }, 'Create vault');
-  p1.addEventListener('input', () => { const s = strength(p1.value); bar.style.width = Math.min(100, s.bits) + '%'; bar.style.background = !s.ok ? 'var(--bad)' : s.bits < 65 ? 'var(--warn)' : 'var(--good)'; hint.textContent = s.label; });
+  const btn = h('button', { class: 'btn primary', type: 'submit', id: 'cv-go' }, 'Create vault'), gate = weakGate(btn), meter = vaultMeter();
+  const upd = () => { gate.reset(); return meter.set(p1.value, keys.get()); }, keys = keyChooser(() => upd());
+  p1.addEventListener('input', upd); hintIn.addEventListener('input', () => gate.reset()); upd();
   const form = h('form', { class: 'card' },
     h('label', {}, 'Vault name (visible before unlocking)', name),
-    h('label', {}, 'Passphrase (spaces are allowed and count)', p1), h('div', { class: 'meter' }, bar), hint,
+    h('label', {}, 'Password or passphrase (spaces are allowed and count)', p1), meter.el,
     h('div', { class: 'stack', style: 'gap:.4rem' }, h('div', {}, h('button', { class: 'btn small', type: 'button', id: 'cv-suggest', onclick: () => {
       const g = Tools.passphrase(WORDS, 6); p1.value = p2.value = g.text; p1.dispatchEvent(new Event('input'));
       const box = $('#cv-suggested'); box.hidden = false; box.textContent = g.text;
     } }, 'Suggest a strong one')),
       h('div', { class: 'pgout', id: 'cv-suggested', hidden: true }),
       h('p', { class: 'small muted', text: 'A suggested passphrase is filled into both boxes and shown here so you can write it down before continuing.' })),
-    h('label', {}, 'Passphrase again', p2),
+    h('label', {}, 'Type it again', p2),
+    keys.el,
     h('label', {}, 'Hint (optional)', hintIn),
-    h('p', { class: 'small muted', text: 'The hint is shown on the unlock screen and is not encrypted. Anyone using this device can read it, so make it a reminder only you understand.' }),
+    h('p', { class: 'small muted', text: 'The hint is shown on the unlock screen and is not encrypted. Anyone using this device can read it, so make it a reminder only you understand.' }), gate.note,
     h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => { S.view = 'picker'; render(); } }, 'Cancel'), btn));
-  form.addEventListener('submit', busy(btn, 'Creating…', async () => {
-    const nm = name.value.trim() || 'Personal';
-    if (!strength(p1.value).ok) throw new Error('Choose a stronger passphrase first.');
-    if (p1.value !== p2.value) throw new Error('The two passphrases do not match.');
-    const ht = hintIn.value.trim();
-    if (ht && ht.toLowerCase().includes(p1.value.toLowerCase())) throw new Error('The hint must not contain the passphrase itself.');
-    const { vault, session } = await VN.createVault(nm, p1.value);
+  const create = busy(btn, 'Creating…', async () => {
+    const nm = name.value.trim() || 'Personal', ht = hintIn.value.trim(), own = keys.get();
+    const { vault, session } = await VN.createVault(nm, p1.value, { skText: own });
+    if (own) vault.skChosen = true;
     vault.hint = ht;
     await Store.putVault(vault); S.vaults = await Store.vaults();
     try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
     S.vault = S.vaults.find(x => x.id === vault.id) || vault; S.session = session; S.view = 'recovery'; render();
-  }));
+  });
+  form.addEventListener('submit', e => {
+    e.preventDefault(); if (btn.disabled) return; const own = keys.get();
+    if (!p1.value) return toast('Enter a password or passphrase.');
+    if (p1.value !== p2.value) return toast('The two passwords do not match.');
+    if (own === '') return toast('Type your Secret Key, or untick the box to have one generated.');
+    if (gate.pass(JSON.stringify([p1.value, own, hintIn.value]), vaultWarnings(meter.set(p1.value, own), p1.value, own, hintIn.value.trim()))) create();
+  });
   return h('main', { class: 'screen' }, h('h1', { text: 'Create a vault' }),
-    h('p', { class: 'muted', text: 'You will need this passphrase every time. It cannot be reset, so pick one you can remember or write down.' }), form);
+    h('p', { class: 'muted', text: 'You will need this password every time. It cannot be reset, so pick one you can remember or write down.' }), form);
 }
 function viewRecovery() {
   const v = S.vault;
   const go = h('button', { class: 'btn primary', id: 'rc-go', disabled: true, onclick: () => enterVault(v, S.session) }, 'Open my vault');
   const chk = h('input', { type: 'checkbox', id: 'rc-chk', onchange: e => { go.disabled = !e.target.checked; } });
   return h('main', { class: 'screen' }, h('h1', { text: 'Save your Secret Key' }),
-    h('p', { class: 'muted', text: 'This key was just generated on this device. Together with your passphrase it unlocks "' + v.name + '". You will need it to open the vault on any other device or to restore a backup.' }),
+    h('p', { class: 'muted', text: (v.skChosen ? 'This is the Secret Key you chose, turned into its standard form. You can type either one to open the vault. ' : 'This key was just generated on this device. ') + 'Together with your password it unlocks "' + v.name + '". You will need it to open the vault on any other device or to restore a backup.' }),
     h('div', { class: 'card' }, h('div', { class: 'sk', id: 'rc-sk', text: v.sk }),
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
         h('button', { class: 'btn', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'))),
@@ -687,12 +734,12 @@ function viewUnlock() {
   }
   const due = !!v.bio && !strict && !S.usePass;     // biometrics are set up, but the passphrase is due
   const pass = h('input', { id: 'ul-pass', type: 'password', autocomplete: 'current-password' });
-  const sk = ((!v.sk && !strict) || S.askSK) && h('input', { id: 'ul-sk', class: 'mono', placeholder: 'V1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' });
+  const sk = ((!v.sk && !strict) || S.askSK) && h('input', { id: 'ul-sk', class: 'mono', placeholder: 'V1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' });
   const btn = h('button', { class: 'btn primary', type: 'submit', id: 'ul-go' }, 'Unlock');
   const form = h('form', { class: 'card' },
     due && h('p', { class: 'small', id: 'ul-due', text: 'The passphrase is asked for every ' + BIO_PASS_DAYS + ' days. Biometric unlock resumes after this.' }),
     sk && h('label', {}, strict ? 'Secret Key (from your recovery sheet)' : 'Secret Key (needed once on this device)', sk),
-    h('label', {}, 'Passphrase', pass),
+    h('label', {}, 'Password or passphrase', pass),
     v.hint && h('p', { class: 'small', id: 'ul-hint' }, h('span', { class: 'muted', text: 'Hint: ' }), v.hint),
     strict && !sk && h('p', { class: 'small muted', text: 'After the passphrase, your device will ask for your face, fingerprint or screen lock.' }),
     h('div', { class: 'row end' }, back, btn),
@@ -701,9 +748,9 @@ function viewUnlock() {
   form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
     let skStr = sk ? sk.value : v.sk;
     if (!sk && strict) skStr = await VN.bioUnwrapSK(v.id, v.bio.skBox, await Bio.prf(v.bio));
+    const key = await VN.skResolve(skStr, v.id); skStr = VN.skEncode(key.bytes);
     const session = await VN.openVault(v, pass.value, skStr);
-    skStr = VN.skEncode(VN.skDecode(skStr));
-    if (sk && !strict && !v.forgetSK) v.sk = skStr;
+    if (sk && !strict && !v.forgetSK) { v.sk = skStr; v.skChosen = key.custom; }
     if (v.bio) v.bio.lastPass = Date.now();
     if ((sk && !strict && !v.forgetSK) || v.bio) await Store.putVault(v);
     await enterVault(v, session, skStr);
@@ -963,7 +1010,7 @@ function warnBox(title, points, okLabel) {
 async function askPassphrase(title, note) {
   return modal(title, close => {
     const p = h('input', { id: 'ask-pass', type: 'password', autocomplete: 'current-password' });
-    const f = h('form', { class: 'stack' }, note && h('p', { class: 'muted', text: note }), h('label', {}, 'Passphrase', p),
+    const f = h('form', { class: 'stack' }, note && h('p', { class: 'muted', text: note }), h('label', {}, 'Password or passphrase', p),
       h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit' }, 'Continue')));
     f.addEventListener('submit', e => { e.preventDefault(); close(p.value); });
     return f;
@@ -1039,13 +1086,15 @@ async function openSettings() {
     const cur = await verifyPassphrase('Current passphrase'); if (!cur) return;
     const np = await modal('New passphrase', close => {
       const a = h('input', { id: 'np-1', type: 'password', autocomplete: 'new-password' }), b2 = h('input', { id: 'np-2', type: 'password', autocomplete: 'new-password' });
-      const ok = h('input', { type: 'checkbox', id: 'np-ok' });
-      const f = h('form', { class: 'stack' }, h('label', {}, 'New passphrase (spaces are allowed and count)', a), h('label', {}, 'New passphrase again', b2),
-        h('label', { class: 'check', for: 'np-ok' }, ok, 'I have recorded the new passphrase somewhere safe, or I am sure I will remember it.'),
-        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn danger', type: 'submit' }, 'Change passphrase')));
-      f.addEventListener('submit', e => { e.preventDefault(); const s = strength(a.value); if (!s.ok) return toast(s.label); if (a.value !== b2.value) return toast('The two passphrases do not match.');
-        if (v.hint && v.hint.toLowerCase().includes(a.value.toLowerCase())) return toast('Your hint contains this passphrase. Change the hint first.');
-        if (!ok.checked) return toast('Tick the box to confirm you have recorded the new passphrase.'); close(a.value); });
+      const ok = h('input', { type: 'checkbox', id: 'np-ok' }), go = h('button', { class: 'btn danger', type: 'submit' }, 'Change password'), gate = weakGate(go), line = meterLine('np-meter', 'Strength on its own');
+      const upd = () => { gate.reset(); const s = strength(a.value); line.set(s.bits, s.label); }; a.addEventListener('input', upd);
+      const f = h('form', { class: 'stack' }, h('label', {}, 'New password or passphrase (spaces are allowed and count)', a), line.el, h('label', {}, 'Type it again', b2),
+        h('label', { class: 'check', for: 'np-ok' }, ok, 'I have recorded the new password somewhere safe, or I am sure I will remember it.'), gate.note,
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
+      f.addEventListener('submit', e => { e.preventDefault(); if (!a.value) return toast('Enter a password or passphrase.'); if (a.value !== b2.value) return toast('The two passwords do not match.');
+        if (!ok.checked) return toast('Tick the box to confirm you have recorded the new password.');
+        const w = []; if (!strength(a.value).ok) w.push('That password is weak: anyone who gets into your device could guess it.'); if (v.hint && v.hint.toLowerCase().includes(a.value.toLowerCase())) w.push('Your hint gives this password away, and anyone can read it before unlocking.');
+        if (gate.pass(a.value, w)) close(a.value); });
       return f;
     });
     if (!np) return;
@@ -1100,14 +1149,15 @@ async function openSettings() {
       'Afterwards: add the new vault to your other devices, set up Dropbox sync and biometrics again, then delete the old vault everywhere, including its folder in Dropbox.'], 'Continue')) return;
     const cur = await verifyPassphrase('Confirm it is you', 'Enter the current passphrase.'); if (!cur) return;
     const np = await modal('Passphrase for the new vault', close => {
-      const a = h('input', { id: 'rk-1', type: 'password', autocomplete: 'new-password' }), b2 = h('input', { id: 'rk-2', type: 'password', autocomplete: 'new-password' }), hint = h('div', { class: 'small muted' });
-      a.addEventListener('input', () => { hint.textContent = a.value ? strength(a.value).label : ''; });
-      const f = h('form', { class: 'stack' }, h('p', { class: 'muted', text: 'Choose a passphrase you have not used for this vault before.' }),
-        h('div', {}, h('button', { class: 'btn small', type: 'button', id: 'rk-suggest', onclick: () => { const g = Tools.passphrase(WORDS, 6).text; a.value = b2.value = g; a.type = b2.type = 'text'; hint.textContent = 'Suggested: write it down before continuing.'; } }, 'Suggest a strong one')),
-        h('label', {}, 'New passphrase', a), hint, h('label', {}, 'Type it again', b2),
-        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn danger', type: 'submit', id: 'rk-go' }, 'Make the new vault')));
-      f.addEventListener('submit', e => { e.preventDefault(); const st = strength(a.value); if (!st.ok) return toast(st.label); if (a.value !== b2.value) return toast('The two passphrases do not match.');
-        if (a.value.normalize('NFKC') === cur.normalize('NFKC')) return toast('That is the current passphrase. Choose a different one.'); close(a.value); });
+      const a = h('input', { id: 'rk-1', type: 'password', autocomplete: 'new-password' }), b2 = h('input', { id: 'rk-2', type: 'password', autocomplete: 'new-password' }), hint = h('div', { class: 'small muted' }), go = h('button', { class: 'btn danger', type: 'submit', id: 'rk-go' }, 'Make the new vault'), gate = weakGate(go), meter = vaultMeter();
+      const upd = () => { gate.reset(); return meter.set(a.value, keys.get()); }, keys = keyChooser(() => upd()); a.addEventListener('input', () => { hint.textContent = ''; upd(); }); upd();
+      const f = h('form', { class: 'stack' }, h('p', { class: 'muted', text: 'Choose a password or passphrase you have not used for this vault before.' }),
+        h('div', {}, h('button', { class: 'btn small', type: 'button', id: 'rk-suggest', onclick: () => { const g = Tools.passphrase(WORDS, 6).text; a.value = b2.value = g; a.type = b2.type = 'text'; upd(); hint.textContent = 'Suggested: write it down before continuing.'; } }, 'Suggest a strong one')),
+        h('label', {}, 'New password or passphrase', a), hint, meter.el, h('label', {}, 'Type it again', b2), keys.el, gate.note,
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
+      f.addEventListener('submit', e => { e.preventDefault(); const own = keys.get(); if (!a.value) return toast('Enter a password or passphrase.'); if (a.value !== b2.value) return toast('The two passwords do not match.'); if (own === '') return toast('Type your Secret Key, or untick the box to have one generated.');
+        if (a.value.normalize('NFKC') === cur.normalize('NFKC')) return toast('That is the current passphrase. Choose a different one.');
+        if (gate.pass(JSON.stringify([a.value, own]), vaultWarnings(meter.set(a.value, own), a.value, own, v.hint || ''))) close({ pass: a.value, own }); });
       return f; });
     if (!np) return;
     await saveCurrent();
@@ -1115,7 +1165,7 @@ async function openSettings() {
     try {
       toast('Copying everything into the new vault…');
       const te = new TextEncoder(), td = new TextDecoder();
-      const { vault: nv, session: ns } = await VN.createVault(v.name, np); made = nv;
+      const { vault: nv, session: ns } = await VN.createVault(v.name, np.pass, { skText: np.own }); made = nv; if (np.own) nv.skChosen = true;
       nv.settings = { ...v.settings }; if (v.dropboxKey) nv.dropboxKey = v.dropboxKey;
       await Store.putVault(nv);
       const nctx = { store: Store, vault: nv, session: ns, device: DEVICE, saveVault: () => Store.putVault(nv) };
@@ -1215,17 +1265,27 @@ async function openSettings() {
   }
   if (act === 'newsk') {
     if (!await warnBox('Change the Secret Key?', [
-      'A new Secret Key is generated and the current one stops opening this vault on this device.',
+      'The current Secret Key stops opening this vault on this device. You can have a new one generated or choose your own.',
       'Your printed recovery sheet becomes out of date. You will need to save the new one before you can continue.',
       'Backup packages you saved earlier still need the OLD key, so keep it with them or replace those backups.',
       'Other devices keep using the old key until you import a fresh package there and enter the new key.'], 'Continue')) return;
     const cur = await verifyPassphrase('Enter the passphrase', 'Needed to lock the vault with the new Secret Key.'); if (!cur) return;
-    const nk = await VN.changeSecretKey({ ...v, sk: S.sk }, S.session, cur);
+    const pick = await modal('New Secret Key', close => {
+      const go = h('button', { class: 'btn danger', type: 'submit', id: 'newsk-go' }, 'Change the Secret Key'), gate = weakGate(go), meter = vaultMeter();
+      const upd = () => { gate.reset(); return meter.set(cur, keys.get()); }, keys = keyChooser(() => upd()); upd();
+      return h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); const own = keys.get(); if (own === '') return toast('Type your Secret Key, or untick the box to have one generated.');
+        if (gate.pass(own, own === null ? [] : vaultWarnings(meter.set(cur, own), cur, own, ''))) close({ own }); } },
+        keys.el || h('p', { class: 'muted', text: 'A new Secret Key will be generated.' }), meter.el, gate.note,
+        h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
+    });
+    if (!pick) return;
+    let nk; try { nk = await VN.changeSecretKey({ ...v, sk: S.sk }, S.session, cur, pick.own); } catch (e) { return toast(e.message); }
+    v.skChosen = !!pick.own;
     const wasStrict = v.bio && v.bio.mode === 'bio+pass';
     if (wasStrict) delete v.bio;       // the old key was the one locked behind biometrics
     v.header = nk.header; v.sk = v.forgetSK ? null : nk.sk; S.sk = nk.sk; await Store.putVault(v); await touchMeta();
     if (wasStrict) toast('Biometric unlock was turned off because it guarded the old key. Set it up again in Settings.');
-    return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: S.sk }),
+    return modal('New Secret Key for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'newsk-val', text: S.sk }), v.skChosen ? h('p', { class: 'small muted', text: 'This is the standard form of the key you chose. Either one opens the vault.' }) : null,
       h('div', { class: 'notice', text: 'Save this now and destroy the old recovery sheet. Backup packages made before this moment still need the old key, so export a fresh package too.' }),
       h('label', { class: 'check', for: 'newsk-ok' }, h('input', { type: 'checkbox', id: 'newsk-ok', onchange: e => { $('#newsk-done').disabled = !e.target.checked; } }), 'I have saved the new Secret Key somewhere other than this device.'),
       h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => copyText(S.sk || v.sk, 'Secret Key copied') }, 'Copy key'),
@@ -1552,12 +1612,13 @@ function newPassphrase(title, note) {
   return modal(title, close => {
     const a = h('input', { id: 'fp-1', type: 'password', autocomplete: 'new-password' }), b = h('input', { id: 'fp-2', type: 'password', autocomplete: 'new-password' });
     const z = h('input', { type: 'checkbox', id: 'fp-z', checked: true }), hint = h('div', { class: 'small muted', text: 'Six or more random words works well. There is no Secret Key here, so the passphrase is the whole lock.' });
-    a.addEventListener('input', () => { hint.textContent = strength(a.value).label; });
+    const go = h('button', { class: 'btn primary', type: 'submit', id: 'fp-go' }, 'Continue'), gate = weakGate(go), line = meterLine('fp-meter', 'Strength');
+    a.addEventListener('input', () => { gate.reset(); const s = strength(a.value); line.set(s.bits, s.label); });
     const f = h('form', { class: 'stack' }, note && h('p', { class: 'muted', text: note }),
-      h('label', {}, 'Passphrase (spaces are allowed and count)', a), hint, h('label', {}, 'Passphrase again', b),
+      h('label', {}, 'Password or passphrase (spaces are allowed and count)', a), line.el, hint, h('label', {}, 'Type it again', b),
       h('label', { class: 'check', for: 'fp-z' }, z, 'Compress the contents (smaller for documents; no gain for photos and video)'),
-      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'fp-go' }, 'Continue')));
-    f.addEventListener('submit', e => { e.preventDefault(); const s = strength(a.value); if (!s.ok) return toast(s.label); if (a.value !== b.value) return toast('The two passphrases do not match.'); close({ pass: a.value, compress: z.checked }); });
+      gate.note, h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
+    f.addEventListener('submit', e => { e.preventDefault(); if (!a.value) return toast('Enter a password or passphrase.'); if (a.value !== b.value) return toast('The two passwords do not match.'); if (gate.pass(a.value, strength(a.value).ok ? [] : ['That password is weak, and it is the only thing protecting this file.'])) close({ pass: a.value, compress: z.checked }); });
     return f;
   });
 }
@@ -1572,17 +1633,18 @@ function archiveOptions(count) {
     const a = h('input', { id: 'fp-1', type: 'password', autocomplete: 'new-password' }), b = h('input', { id: 'fp-2', type: 'password', autocomplete: 'new-password' });
     const z = h('input', { type: 'checkbox', id: 'fp-z', checked: true }), note = h('div', { class: 'small muted', id: 'fo-note', text: NOTES.vn }), hint = h('div', { class: 'small muted' });
     const sync = () => { const plain = fmt.value === 'zip-plain'; a.disabled = b.disabled = plain; note.textContent = NOTES[fmt.value]; note.className = 'small ' + (fmt.value === 'vn' ? 'muted' : 'warn'); };
-    fmt.addEventListener('change', sync); a.addEventListener('input', () => { hint.textContent = a.value ? strength(a.value).label : ''; });
+    const go = h('button', { class: 'btn primary', type: 'submit', id: 'fp-go' }, 'Continue'), gate = weakGate(go), line = meterLine('fp-meter', 'Strength');
+    fmt.addEventListener('change', () => { gate.reset(); sync(); }); a.addEventListener('input', () => { gate.reset(); const s = strength(a.value); line.set(s.bits, s.label); });
     const f = h('form', { class: 'stack' }, h('label', {}, 'Format', fmt), note,
-      h('label', {}, 'Passphrase (spaces are allowed and count)', a), hint, h('label', {}, 'Passphrase again', b),
+      h('label', {}, 'Password or passphrase (spaces are allowed and count)', a), line.el, hint, h('label', {}, 'Type it again', b),
       h('label', { class: 'check', for: 'fp-z' }, z, 'Compress the contents (smaller for documents; no gain for photos and video)'),
-      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'fp-go' }, 'Continue')));
+      gate.note, h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
     f.addEventListener('submit', e => {
       e.preventDefault();
       if (fmt.value !== 'zip-plain') {
-        const s = strength(a.value); if (!s.ok) return toast(s.label);
-        if (fmt.value !== 'vn' && s.bits < 65) return toast('Zip needs a longer passphrase than that to be safe. Use six or more random words.');
-        if (a.value !== b.value) return toast('The two passphrases do not match.');
+        const s = strength(a.value), zip = fmt.value !== 'vn'; if (!a.value) return toast('Enter a password or passphrase.');
+        if (a.value !== b.value) return toast('The two passwords do not match.');
+        if (!gate.pass(fmt.value + a.value, s.ok && !(zip && s.bits < 65) ? [] : [zip ? 'Zip guards a password far less well than the Vault Notes format, and this one is too easy to guess for it.' : 'That password is weak, and it is the only thing protecting this file.'])) return;
       }
       close({ format: fmt.value, pass: fmt.value === 'zip-plain' ? null : a.value, compress: z.checked });
     });

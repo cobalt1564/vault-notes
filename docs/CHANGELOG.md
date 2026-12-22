@@ -4,7 +4,13 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.24.4, with the relay switched on.
+**Release status:** the live web app is at 0.25.0, with the relay switched on.
+
+## 0.25.0 (22 Dec 2026) Your choice of password and Secret Key
+- Any password or passphrase is accepted, however short. Weak ones, and hints that give the password away, get one clear warning and a "Use it anyway" button. This covers vaults, encrypted files, zips and text.
+- You can choose your own Secret Key when creating a vault, changing the Secret Key or re-keying. A generated key is still the default and is much stronger.
+- Vault screens show two strength readings: the password alone (someone gets into your device) and password plus Secret Key (someone gets your Dropbox or backup file).
+- A chosen Secret Key is turned into the standard V1 form, which is what is stored and printed. Either form opens the vault. Devices on older versions only accept the V1 form.
 
 ## 0.24.4 (20 Dec 2026)
 - **Fixed:** renaming a device was not picked up by devices that already remembered it. The new name now carries across at once if the two are connected, and otherwise the next time they connect.

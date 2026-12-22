@@ -19,15 +19,15 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.24.4'));
+  assert((await page.textContent('body')).includes('v0.25.0'));
   await shot('1-picker-empty');
 
-  // create: weak passphrase refused, hint containing passphrase refused
+  // create: a weak password, and a hint containing the password, are pointed out before going ahead
   await page.click('#new-vault');
   await page.fill('#cv-name', 'Personal'); await page.fill('#cv-pass', 'short'); await page.fill('#cv-pass2', 'short'); await page.click('#cv-go');
-  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('stronger'));
+  await page.waitForFunction(() => document.querySelector('#weak-note').textContent.includes('password is weak'));
   await page.fill('#cv-pass', PASS); await page.fill('#cv-pass2', PASS); await page.fill('#cv-hint', 'it is ' + PASS); await page.click('#cv-go');
-  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('hint must not'));
+  await page.waitForFunction(() => document.querySelector('#weak-note').textContent.includes('Your hint gives the password away'));
   await page.fill('#cv-hint', 'six things on the kitchen shelf'); await shot('2-create'); await page.click('#cv-go');
   await page.waitForSelector('#rc-sk');
   const sk1 = await page.textContent('#rc-sk');
@@ -186,7 +186,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Passphrase changed'));
   await page.click('#settings'); await page.click('#set-hint'); await page.fill('#hint-in', 'shelf plus one'); await page.click('.modal >> text=Save hint');
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('Hint saved'));
-  await page.click('#settings'); await page.click('#set-newsk'); await page.click('#warn-ok'); await page.fill('#ask-pass', PASS2); await page.click('.modal button[type=submit]');
+  await page.click('#settings'); await page.click('#set-newsk'); await page.click('#warn-ok'); await page.fill('#ask-pass', PASS2); await page.click('.modal button[type=submit]'); await page.click('#newsk-go');
   await page.waitForSelector('#newsk-val', {timeout:6000}).catch(async e => { console.log('TOAST:', await page.textContent('#toast'), '| MODAL:', await page.innerText('#modal-root'), '| ERR:', errors); throw e; }); const sk2 = await page.textContent('#newsk-val');
   assert(/^V1-/.test(sk2) && sk2 !== sk1);
   assert(await page.isDisabled('#newsk-done')); await page.keyboard.press('Escape'); assert.strictEqual(await page.locator('#newsk-val').count(), 1, 'new key dialog cannot be dismissed by accident');
