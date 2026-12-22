@@ -4,7 +4,11 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.25.2, with the relay switched on.
+**Release status:** the live web app is at 0.25.3, with the relay switched on.
+
+## 0.25.3 (22 Dec 2026)
+- **Fixed:** a Secret Key you choose was kept readable in the browser's storage (since 0.25.1). The device now keeps only a scrambled code worked out from it. Your words are encrypted inside the vault and shown exactly as typed, only while it is unlocked.
+- Devices that stored the words readable are put right the next time the vault is unlocked.
 
 ## 0.25.2 (22 Dec 2026)
 - **Fixed:** if two devices reconnected very quickly after a drop, the sender could forget it was part-way through a transfer, so the rest never arrived.

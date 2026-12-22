@@ -148,13 +148,36 @@ const fs = require('fs'), path = require('path'), http = require('http');
   await page.evaluate(async id => { const v = (await Store.vaults()).find(x => x.id === id); v.sk = null; await Store.putVault(v); }, mine);
   await page.click('#lock'); await page.waitForSelector('[data-open]'); await page.click('[data-open="' + mine + '"]'); await page.waitForSelector('#ul-sk');
   await page.fill('#ul-pass', '1234'); await page.fill('#ul-sk', chosen.toLowerCase()); await page.click('#ul-go'); await toast('do not open this vault');
-  await page.fill('#ul-sk', chosen); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 }); assert.strictEqual(await page.evaluate(() => S.sk), chosen); assert.strictEqual(await page.evaluate(async id => (await Store.vaults()).find(v => v.id === id).sk, mine), chosen);
+  await page.fill('#ul-sk', chosen); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 }); assert.strictEqual(await page.evaluate(() => S.sk), chosen); 
+  // nothing in this device's storage holds the words, in any table, readable or as raw bytes; only the scrambled code is there
+  const words = chosen.split(' ').slice(0, 3).join(' ');
+  const dumpAll = () => page.evaluate(async () => { const seen = [], walk = x => { if (x == null) return; if (typeof x === 'string') seen.push(x); else if (x instanceof Uint8Array || x instanceof ArrayBuffer) seen.push(new TextDecoder('latin1').decode(x)); else if (typeof x === 'object') for (const [k, v] of Object.entries(x)) { seen.push(k); walk(v); } };
+    for (const { name } of await indexedDB.databases()) { const db = await new Promise((r, j) => { const q = indexedDB.open(name); q.onsuccess = () => r(q.result); q.onerror = j; }); for (const t of db.objectStoreNames) walk(await new Promise((r, j) => { const q = db.transaction(t).objectStore(t).getAll(); q.onsuccess = () => r(q.result); q.onerror = j; })); db.close(); }
+    walk({ ...localStorage }); walk({ ...sessionStorage }); return seen.join('\n'); });
+  const storedRec = () => page.evaluate(async id => { const v = (await Store.vaults()).find(x => x.id === id); return { sk: v.sk, sealed: !!v.skWords, chosen: v.skChosen }; }, mine);
+  let st = await storedRec(); assert(/^V1-/.test(st.sk) && st.sealed && st.chosen, JSON.stringify(st)); let all = await dumpAll(); assert(all.includes(st.sk) && !all.includes(words), 'the words are not readable in storage');
+  // the everyday unlock, with only the scrambled code on the device, still shows the words
+  await page.click('#lock'); await page.waitForSelector('[data-open]'); assert.strictEqual(await page.evaluate(() => S.sk), null); await page.click('[data-open="' + mine + '"]'); assert.strictEqual(await page.locator('#ul-sk').count(), 0);
+  await page.fill('#ul-pass', '1234'); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 }); assert.strictEqual(await page.evaluate(() => S.sk), chosen);
+  // a device left by 0.25.2 with the words stored readable is put right at the next unlock
+  await page.evaluate(async ([id, w]) => { const v = (await Store.vaults()).find(x => x.id === id); v.sk = w; delete v.skWords; await Store.putVault(v); }, [mine, chosen]); assert((await dumpAll()).includes(words), 'the check itself can see readable words');
+  await page.click('#lock'); await page.waitForSelector('[data-open]'); await page.click('[data-open="' + mine + '"]'); await page.fill('#ul-pass', '1234'); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 });
+  assert.strictEqual(await page.evaluate(() => S.sk), chosen); assert.deepStrictEqual(await storedRec(), st); assert(!(await dumpAll()).includes(words));
+  // turning "do not keep" on and off again never writes the words either
+  await page.click('#settings'); await page.click('#set-forgetsk'); await page.click('.modal .btn.danger'); await page.fill('#ask-pass', '1234'); await page.click('.modal button[type=submit]'); await toast('ask for the Secret Key at every unlock'); assert.strictEqual((await storedRec()).sk, null);
+  await page.click('#set-forgetsk'); await toast('kept on this device again'); assert.deepStrictEqual(await storedRec(), st); await page.keyboard.press('Escape');
   // switching back to a generated key, and changing the password to another weak one, from Settings
   await page.click('#settings'); await page.click('#set-newsk'); await page.click('#warn-ok'); await page.fill('#ask-pass', '1234'); await page.click('.modal button[type=submit]'); await page.waitForSelector('#newsk-go');
-  await page.click('#newsk-go'); await page.waitForSelector('#newsk-val', { timeout: 30000 }); const gen2 = await page.textContent('#newsk-val'); assert(/^V1-/.test(gen2)); assert.strictEqual(await page.evaluate(() => S.vault.skChosen), false); await page.check('#newsk-ok'); await page.click('#newsk-done');
+  await page.click('#newsk-go'); await page.waitForSelector('#newsk-val', { timeout: 30000 }); const gen2 = await page.textContent('#newsk-val'); assert(/^V1-/.test(gen2)); assert.strictEqual(await page.evaluate(() => S.vault.skChosen), false); assert.strictEqual((await storedRec()).sealed, false, 'the old words go with the old key'); await page.check('#newsk-ok'); await page.click('#newsk-done');
   await page.click('#settings'); await page.click('#set-pass'); await page.click('#warn-ok'); await page.fill('#ask-pass', '1234'); await page.click('.modal button[type=submit]'); await page.waitForSelector('#np-1');
   await page.fill('#np-1', 'abc'); await page.fill('#np-2', 'abc'); await page.check('#np-ok'); await page.click('.modal button[type=submit]'); await page.waitForSelector('#weak-note:not([hidden])'); await page.click('.modal button[type=submit]'); await toast('Passphrase changed');
   await page.click('#lock'); await page.waitForSelector('[data-open]'); await page.click('[data-open="' + mine + '"]'); await page.fill('#ul-pass', 'abc'); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 });
+  const PASS3 = 'cactus mango orbit violin lamp river';
+  // re-keying to a chosen key: shown as typed, never written readable
+  await page.click('#settings'); await page.click('#set-rekey'); await page.click('#warn-ok'); await page.fill('#ask-pass', 'abc'); await page.click('.modal button[type=submit]'); await page.waitForSelector('#rk-1');
+  const own2 = 'Quiet harbour  lantern sixty pine'; await page.fill('#rk-1', PASS3); await page.fill('#rk-2', PASS3); await page.check('#sk-own'); await page.fill('#sk-text', own2); await page.click('#rk-go');
+  if (!(await page.waitForSelector('#rc-sk', { timeout: 4000 }).catch(() => null))) { await page.click('#rk-go'); await page.waitForSelector('#rc-sk', { timeout: 90000 }); }
+  assert.strictEqual(await page.textContent('#rc-sk'), own2); assert(!(await dumpAll()).includes('harbour')); await page.check('#rc-chk'); await page.click('#rc-go'); await page.waitForSelector('#new-note'); assert.strictEqual(await page.evaluate(() => S.sk), own2); assert(!(await dumpAll()).includes('harbour'));
   step('weak passwords are allowed after one warning; a chosen Secret Key is shown, printed and typed exactly as chosen, and can be swapped for a generated one');
 
   assert.deepStrictEqual(errors, [], 'page errors: ' + errors.join(' | '));
