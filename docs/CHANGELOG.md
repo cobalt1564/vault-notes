@@ -4,7 +4,11 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.25.3, with the relay switched on.
+**Release status:** the live web app is at 0.26.0, with the relay switched on.
+
+## 0.26.0 (23 Dec 2026) Notes open for reading
+- A saved note now opens in a read view: title, folder and tags, text, sensitive fields (hidden until you press Show) and files, with nothing that can be changed by accident. Tick boxes still work there.
+- Press Edit to change it and Done to save and go back to reading. New notes still start in editing. Notes in Trash are read-only.
 
 ## 0.25.3 (22 Dec 2026)
 - **Fixed:** a Secret Key you choose was kept readable in the browser's storage (since 0.25.1). The device now keeps only a scrambled code worked out from it. Your words are encrypted inside the vault and shown exactly as typed, only while it is unlocked.

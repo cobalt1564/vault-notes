@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.25.3'));
+  assert((await page.textContent('body')).includes('v0.26.0'));
   await shot('1-picker-empty');
 
   // create: a weak password, and a hint containing the password, are pointed out before going ahead
@@ -209,6 +209,18 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('do not open'));
   await page.fill('#ul-sk', sk2.toLowerCase().replace(/-/g, ' ')); await page.fill('#ul-pass', PASS2); await page.click('#ul-go');
   await page.waitForSelector('#list .item'); await page.click('#list .item');
+  // a saved note opens for reading: nothing on it can be typed into, and the sensitive value stays hidden until asked for
+  assert.strictEqual(await page.textContent('#rd-title'), TITLE); assert.strictEqual(await page.locator('#editor input:not([type=checkbox]), #editor textarea').count(), 0);
+  assert((await page.textContent('#rd-meta')).includes('Home/Bills')); assert(!(await page.textContent('#editor')).includes('ACCT-99887766'));
+  await page.click('#rd-fields button:has-text("Show")'); assert.strictEqual(await page.textContent('#rv-0'), 'ACCT-99887766'); assert.strictEqual(await page.locator('#rd-atts .arow').count(), 2); assert.strictEqual(await page.locator('#editor button:has-text("Remove")').count(), 0);
+  await shot('6-read');
+  // Edit, change, Done: saved, and back to reading
+  assert.strictEqual(await page.textContent('#ed-mode'), 'Edit'); await page.click('#ed-mode'); assert.strictEqual(await page.textContent('#ed-mode'), 'Done');
+  await page.fill('#ed-title', 'Typed then Done'); await page.click('#ed-mode'); await page.waitForFunction(() => document.querySelector('#rd-title')?.textContent === 'Typed then Done');
+  assert(await page.evaluate(() => [...S.notes.values()].some(n => n.title === 'Typed then Done'))); await page.click('#ed-mode'); await page.fill('#ed-title', TITLE); await page.click('#ed-mode'); await page.waitForSelector('#rd-title');
+  // a new note starts in editing; Done with nothing typed keeps nothing
+  const count = await page.evaluate(() => S.notes.size); if (await page.isVisible('#ed-back')) await page.click('#ed-back'); await page.click('#new-note'); assert.strictEqual(await page.textContent('#ed-mode'), 'Done'); await page.click('#ed-mode'); await page.waitForFunction(() => !E.note); assert.strictEqual(await page.evaluate(() => S.notes.size), count);
+  await page.click('#list .item'); await page.click('#ed-mode');
   assert.strictEqual(await page.inputValue('#ed-title'), TITLE);
   assert.strictEqual(await page.inputValue('#fv-0'), 'ACCT-99887766');
   assert.strictEqual(await page.locator('#ed-atts .arow').count(), 2);

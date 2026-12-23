@@ -177,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.25.3';
+const APP_VERSION = '0.26.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -852,7 +852,7 @@ function renderList() {
 async function openNote(id) {
   await saveCurrent();
   const n = structuredClone(S.notes.get(id)); if (!n) return;
-  E.note = n; E.savedKey = contentKey(n); E.savedJSON = JSON.stringify(n); E.isNew = false; E.mode = 'edit';
+  E.note = n; E.savedKey = contentKey(n); E.savedJSON = JSON.stringify(n); E.isNew = false; E.mode = 'read';
   S.pane = 'editor'; $('#shell').dataset.pane = 'editor'; renderEditor(); renderList();
 }
 async function newNote() {
@@ -964,6 +964,22 @@ function renderAtts(n) {
   box.append(h('div', { style: 'margin-top:.4rem' }, h('button', { class: 'btn small', onclick: () => input.click() }, 'Add files or photos'), input));
   return box;
 }
+// A saved note opens like this: nothing can be changed by accident except its tick boxes, which are there to be ticked.
+function readView(n) {
+  const text = renderRead(n); if (n.trashedAt) text.querySelectorAll('input').forEach(i => { i.disabled = true; });
+  const meta = [n.folder && 'Folder: ' + n.folder, n.tags.length && 'Tags: ' + n.tags.join(', ')].filter(Boolean).join(' · ');
+  const row = (label, value, btns) => h('div', { class: 'arow' }, h('div', { style: 'min-width:0' }, h('div', { class: 'small muted', text: label }), value), h('div', { class: 'row' }, btns));
+  const fields = n.fields.filter(f => f.label.trim() || f.value.trim()).map((f, i) => {
+    if (f.kind === 'totp') { const code = h('span', { class: 'otp mono', id: 'fc-' + i, text: '…' }); code._f = f; return row(f.label || 'Two-factor code', code, h('button', { class: 'btn small', onclick: () => code._code ? copyText(code._code, 'Code copied') : toast('There is no code to copy yet.') }, 'Copy code')); }
+    const val = h('div', { class: 'mono', id: 'rv-' + i, style: 'overflow-wrap:anywhere;white-space:pre-wrap', text: '••••••••' }); let shown = false;
+    return row(f.label || 'Field', val, [h('button', { class: 'btn small', onclick: e => { shown = !shown; val.textContent = shown ? f.value : '••••••••'; e.target.textContent = shown ? 'Hide' : 'Show'; } }, 'Show'), h('button', { class: 'btn small', onclick: () => copyText(f.value) }, 'Copy')]);
+  });
+  return h('div', { class: 'ebody', id: 'ed-view' }, h('h2', { id: 'rd-title', style: 'overflow-wrap:anywhere', text: n.title || 'Untitled' }), meta ? h('p', { class: 'small muted', id: 'rd-meta', text: meta }) : null,
+    n.body.trim() ? text : null,
+    fields.length ? h('div', { class: 'stack', id: 'rd-fields', style: 'gap:.4rem' }, h('h3', { text: 'Sensitive fields' }), fields) : null,
+    n.atts.length ? h('div', { class: 'stack', id: 'rd-atts', style: 'gap:.4rem' }, h('h3', { text: 'Files and photos' }), n.atts.map(a => h('div', { class: 'arow' }, h('div', { style: 'min-width:0' }, h('div', { class: 'n', text: a.name }), h('div', { class: 'small muted', text: fmtSize(a.size) })), h('button', { class: 'btn small', onclick: () => openAttachment(a) }, 'Open')))) : null,
+    h('p', { class: 'small muted', text: 'Created ' + fmtDate(n.created) + ' · last changed ' + fmtDate(n.updated) }));
+}
 function renderEditor() {
   const ed = $('#editor'); if (!ed) return;
   const n = E.note;
@@ -977,16 +993,21 @@ function renderEditor() {
       E.note = null; await purgeNote(n.id); S.pane = 'list'; $('#shell').dataset.pane = 'list'; renderNav(); renderList(); renderEditor();
     } }, 'Delete permanently'));
   else bar.append(
-    h('button', { class: 'btn small', id: 'ed-mode', onclick: async () => { E.mode = E.mode === 'edit' ? 'read' : 'edit'; renderEditor(); } }, E.mode === 'edit' ? 'Read' : 'Edit'),
+    h('button', { class: 'btn small primary', id: 'ed-mode', onclick: async () => {
+      if (E.mode === 'read') { E.mode = 'edit'; renderEditor(); const b = $('#ed-body'); if (b) b.focus({ preventScroll: true }); return; }
+      await saveCurrent(); if (E.note !== n) return;
+      if (E.isNew) return closeEditor();          // nothing was typed
+      E.mode = 'read'; renderEditor(); renderList();
+    } }, E.mode === 'edit' ? 'Done' : 'Edit'),
     h('button', { class: 'btn small', id: 'ed-history', onclick: () => openHistory(n) }, 'History'),
     h('button', { class: 'btn small', id: 'ed-trash', onclick: async () => {
       if (E.isNew && contentKey(n) === E.savedKey) { E.note = null; }
       else { n.trashedAt = Date.now(); await saveCurrent(); E.note = null; toast('Moved to Trash. It stays there for ' + TRASH_DAYS + ' days.'); }
       S.pane = 'list'; $('#shell').dataset.pane = 'list'; renderNav(); renderList(); renderEditor();
     } }, 'Move to Trash'));
+  if (E.mode === 'read' || n.trashedAt) { ed.replaceChildren(bar, readView(n)); tickOtp(); return; }
   const folders = [...new Set(live().map(x => x.folder).filter(Boolean))].sort();
-  const body = E.mode === 'read' && !n.trashedAt ? renderRead(n)
-    : h('textarea', { id: 'ed-body', placeholder: 'Write here. "- [ ] item" makes a tick box, "# Title" a heading.', 'aria-label': 'Note text', value: n.body, oninput: e => { n.body = e.target.value; touch(); } });
+  const body = h('textarea', { id: 'ed-body', placeholder: 'Write here. "- [ ] item" makes a tick box, "# Title" a heading.', 'aria-label': 'Note text', value: n.body, oninput: e => { n.body = e.target.value; touch(); } });
   ed.replaceChildren(bar, h('div', { class: 'ebody' },
     h('input', { id: 'ed-title', placeholder: 'Title', 'aria-label': 'Title', value: n.title, autocomplete: 'off', oninput: e => { n.title = e.target.value; touch(); } }),
     h('div', { class: 'meta' },

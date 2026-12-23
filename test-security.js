@@ -64,7 +64,7 @@ const fs = require('fs'), path = require('path'), http = require('http');
   assert.deepStrictEqual(after, ['Delete target=still here', 'Keep me=the genuine text']);
   assert.strictEqual(await page.evaluate(async () => (await Store.allItems('pending:' + S.vault.id)).length), 0, 'the held copy is cleared'); assert.strictEqual(await page.evaluate(() => !!S.vault.pendingImport), false);
   // a genuine package still merges: an edit made after the export survives, and a note deleted after it comes from the package only if newer
-  await page.click('text=Keep me'); await page.fill('#ed-body', 'edited after the export'); await page.waitForFunction(() => document.querySelector('#ed-status').textContent === 'Saved and encrypted', null, { timeout: 15000 });
+  await page.click('text=Keep me'); await page.click('#ed-mode'); await page.fill('#ed-body', 'edited after the export'); await page.waitForFunction(() => document.querySelector('#ed-status').textContent === 'Saved and encrypted', null, { timeout: 15000 });
   const later = JSON.parse(await page.evaluate(async () => VN.makePackage([VN.packVault(S.vault, await Store.allItems(S.vault.id))])));
   await page.fill('#ed-body', 'rolled back by mistake'); await page.waitForFunction(() => document.querySelector('#ed-status').textContent === 'Saved and encrypted', null, { timeout: 15000 });
   await page.click('#lock'); await page.waitForSelector('[data-open]');
@@ -101,7 +101,7 @@ const fs = require('fs'), path = require('path'), http = require('http');
 
   // ---- re-keying: everything moves to a fresh vault with a new underlying key ----
   const attach = Buffer.from('ATTACHMENT-BYTES-'.repeat(500));
-  await page.click('text=Keep me'); await page.click('summary:has-text("Files and photos")'); await page.setInputFiles('#att-file', { name: 'deed.bin', mimeType: 'application/octet-stream', buffer: attach });
+  await page.click('text=Keep me'); await page.click('#ed-mode'); await page.click('summary:has-text("Files and photos")'); await page.setInputFiles('#att-file', { name: 'deed.bin', mimeType: 'application/octet-stream', buffer: attach });
   await page.waitForFunction(() => [...S.notes.values()].some(n => n.atts.length === 1)); await page.waitForFunction(() => document.querySelector('#ed-status').textContent === 'Saved and encrypted', null, { timeout: 15000 });
   const before = await page.evaluate(async () => ({ id: S.vault.id, count: (await Store.allItems(S.vault.id)).filter(r => r.type !== 'tomb').length, key: S.keys.me.keys, notes: [...S.notes.values()].map(n => n.title + '=' + n.body).sort() }));
   await page.click('#settings'); await page.click('#set-rekey'); await page.click('#warn-ok'); await page.fill('#ask-pass', pass); await page.click('.modal button[type=submit]');

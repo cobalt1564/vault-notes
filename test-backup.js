@@ -50,7 +50,7 @@ const PASS = 'lamp river cactus violin orbit mango';
   await p2.goto(url); await p2.waitForSelector('#new-vault');
   await p2.setInputFiles('#import-file', { name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(f['vault-notes-home-papers-backup.json']) });
   await p2.waitForSelector('[data-open]'); await p2.click('[data-open]'); await p2.fill('#ul-sk', sk); await p2.fill('#ul-pass', PASS); await p2.click('#ul-go');
-  await p2.waitForSelector('#list .item'); await p2.click('#list .item'); await p2.waitForSelector('#ed-body');
+  await p2.waitForSelector('#list .item'); await p2.click('#list .item'); await p2.click('#ed-mode'); await p2.waitForSelector('#ed-body');
   assert.strictEqual(await p2.inputValue('#ed-body'), 'SECRETLINE two, edited');
   assert.strictEqual(await p2.inputValue('#ed-title'), 'Boiler ZEBRAQUARTZ'); await ctx2.close();
   step('the backup file imports on another browser and opens with the note\'s latest text');
@@ -76,7 +76,7 @@ const PASS = 'lamp river cactus violin orbit mango';
   await until(idle); assert(await page.isHidden('#backup-btn'));
   await page.click('#settings'); assert(/"vault-notes-home-papers-backup\.json" in the folder "My Backups"\. Last written/.test(await page.textContent('#set-abstate'))); await page.keyboard.press('Escape');
   const lastAfterUnlock = await page.evaluate(() => S.vault.autoBackup.last);
-  await page.click('#list .item'); await page.fill('#ed-body', 'after reload'); await saved();
+  await page.click('#list .item'); await page.click('#ed-mode'); await page.fill('#ed-body', 'after reload'); await saved();
   await until(async () => (await page.evaluate(() => S.vault.autoBackup.last)) > lastAfterUnlock && await idle());
   step('locking writes the latest state first; after a reload the folder is remembered and backups continue');
 

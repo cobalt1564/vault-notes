@@ -63,7 +63,7 @@ function fakeDropbox() {
       saved: () => page.waitForFunction(() => document.querySelector('#ed-status')?.textContent === 'Saved and encrypted'),
       sync: async () => { await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); await page.click('#sync-btn'); await page.waitForFunction(() => /Synced:|up to date|problem|failed|reached|refused|busy/.test(document.querySelector('#toast').textContent) && document.querySelector('#sync-btn').textContent !== 'Syncing…'); return page.textContent('#toast'); },
       titles: () => page.$$eval('#list .item .t', els => els.map(e => e.textContent).sort()),
-      open: async title => { await page.click('#list .item:has-text("' + title + '")'); await page.waitForFunction(t => document.querySelector('#ed-title')?.value === t, title); },
+      open: async title => { await page.click('#list .item:has-text("' + title + '")'); await page.waitForFunction(t => document.querySelector('#rd-title')?.textContent === t, title); await page.click('#ed-mode'); },
       signIn: async code => { await page.fill('#dbx-key', 'testappkey123'); await page.waitForFunction(() => document.querySelector('#dbx-open').href.includes('code_challenge=')); await page.fill('#dbx-code', code); await page.click('#dbx-go'); } };
     return d;
   };

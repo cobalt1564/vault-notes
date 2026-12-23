@@ -20,7 +20,7 @@ const PASS = 'lamp river cactus violin orbit mango';
       toast: t => page.waitForFunction(x => document.querySelector('#toast').textContent.includes(x), t),
       saved: () => page.waitForFunction(() => document.querySelector('#ed-status')?.textContent === 'Saved and encrypted'),
       titles: () => page.$$eval('#list .item .t', els => els.map(e => e.textContent).sort()),
-      open: async title => { await page.click('#list .item:has-text("' + title + '")'); await page.waitForFunction(t => document.querySelector('#ed-title')?.value === t, title); },
+      open: async title => { await page.click('#list .item:has-text("' + title + '")'); await page.waitForFunction(t => document.querySelector('#rd-title')?.textContent === t, title); await page.click('#ed-mode'); },
       create: async name => { await page.click('#new-vault'); await page.fill('#cv-name', name); await page.fill('#cv-pass', PASS); await page.fill('#cv-pass2', PASS); await page.click('#cv-go');
         await page.waitForSelector('#rc-sk'); const sk = await page.textContent('#rc-sk'); await page.check('#rc-chk'); await page.click('#rc-go'); await page.waitForSelector('#new-note'); return sk; },
       note: async (title, body) => { await page.click('#new-note'); await page.fill('#ed-title', title); await page.fill('#ed-body', body); await page.waitForFunction(() => document.querySelector('#ed-status')?.textContent === 'Saved and encrypted'); } };

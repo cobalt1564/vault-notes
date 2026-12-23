@@ -146,7 +146,7 @@ open(os.path.join(d, 'notes.txt'), 'w').write('not a picture')`, pdir]);
   // codes keep ticking, and are back after locking and unlocking
   const c1 = await page.textContent('#fc-0'); await page.waitForFunction(c => document.querySelector('#fc-0').textContent !== c, c1, { timeout: 5000 });
   await page.click('#lock'); await page.waitForSelector('[data-open]'); await page.click('[data-open]'); await page.fill('#ul-pass', sug); await page.click('#ul-go'); await page.waitForSelector('#new-note', { timeout: 90000 });
-  await page.click('text=Email account'); await page.click('summary:has-text("Sensitive fields")'); await page.waitForFunction(() => /^\d{3} \d{3}  \d+s$/.test((document.querySelector('#fc-0') || {}).textContent || ''));
+  await page.click('text=Email account'); await page.waitForSelector('#rd-fields'); await page.waitForFunction(() => /^\d{3} \d{3}  \d+s$/.test((document.querySelector('#fc-0') || {}).textContent || ''));
   assert((await near()).includes((await page.textContent('#fc-0')).slice(0, 7).replace(' ', ''))); await fits();
   step('two-factor codes in a note match an independent calculation, can be set up from a QR picture, tick over, and survive lock and unlock');
 
