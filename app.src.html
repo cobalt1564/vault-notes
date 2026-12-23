@@ -177,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.26.0';
+const APP_VERSION = '0.27.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -554,7 +554,7 @@ async function enterVault(vault, session, sk) {
     vault.dropboxKey = p.appKey; await Store.putVault(vault);
   }
   await loadNotes(true); S.view = 'app'; render();
-  queueSync(300);
+  queueSync(300); setTimeout(vsTick, 800);
   if (vault.autoBackup) { vault.autoBackup.need = (await Backup.permission(vault.autoBackup.dir, false)) !== 'granted'; showBackup(); S.backupDirty = true; queueBackup(2500); }
   if (S.pendingPeer && S.pendingPeer.vaultId === vault.id) { const p = S.pendingPeer; S.pendingPeer = null; runPeer(p.link, p.hello); }
 }
@@ -568,7 +568,7 @@ async function lock(opts = {}) {
     Object.assign(T.ks, { secret: '', pieces: null, set: '', join: '', result: null });
     Object.assign(T.pk, { name: '', addCard: '', addName: '', text: '', to: '', sig: '', file: null, out: null, card: '', cardFor: null });
   }
-  VN.closeSession(S.session); S.session = null; S.sk = S.skKey = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.keys = null; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
+  vsStop(); VN.closeSession(S.session); S.session = null; S.sk = S.skKey = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.keys = null; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
   const pinOK = S.pin && S.vault && S.pin.vaultId === S.vault.id && S.pin.until > Date.now() && !opts.full;
   try { S.vaults = await Store.vaults(); } catch (e) {}
   if (!pinOK) { S.pin = null; S.vault = null; }
@@ -1086,8 +1086,8 @@ async function openSettings() {
             h('p', { class: 'small muted', text: 'Sync keeps this vault the same on your devices through a Dropbox folder. Only encrypted data is sent; the passphrase and Secret Key never are.' }),
             h('div', { class: 'row' }, b('dbxon', 'Connect Dropbox'))),
       h('div', { class: 'stack', style: 'gap:.4rem' },
-        h('p', { class: 'small muted', text: 'Or bring two devices on the same WiFi into step directly, with nothing stored anywhere else.' }),
-        h('div', { class: 'row' }, b('peer', 'Sync with another device'))),
+        h('p', { class: 'small muted', text: 'Or keep devices on the same WiFi in step directly, with no copy of the vault stored anywhere else.' }), vsPanel(),
+        h('div', { class: 'row' }, b('peer', 'Sync with another device'), RELAY && Rl.peers.length ? b('peerauto', vsOn() ? 'Stop syncing by itself' : 'Sync by itself with my devices') : null)),
       h('h3', { text: 'Recovery and backup' }),
       h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('forgetsk', v.forgetSK ? 'Keep the Secret Key on this device again' : 'Do not keep the Secret Key on this device'), b('split', 'Split the Secret Key into pieces'), b('export', 'Export backup package')),
       !Backup.supported() ? h('p', { class: 'small muted', id: 'set-abstate', text: 'Keeping a backup file up to date automatically needs Chrome or Edge on a computer. On this device, use Export.' })
@@ -1161,7 +1161,8 @@ async function openSettings() {
   if (act === 'abnow') return resumeBackup();
   if (act === 'aboff') { delete v.autoBackup; await Store.putVault(v); showBackup(); return toast('Automatic backup turned off. The file already written is left where it is.'); }
   if (act === 'syncnow') return syncNow(true);
-  if (act === 'peer') { await saveCurrent(); const link = await pairDialog(); return link ? runPeer(link) : undefined; }
+  if (act === 'peer') { await saveCurrent(); const link = await pairVault(); return link ? runPeer(link) : undefined; }
+  if (act === 'peerauto') { v.settings = { ...v.settings, peerSync: !vsOn() }; await Store.putVault(v); if (!vsOn()) vsStop(); else setTimeout(vsTick, 0); return openSettings(); }
   if (act === 'dbxon') return connectDropbox(v);
   if (act === 'dbxkey') return modal('Dropbox app key', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'dbx-key-val', text: v.sync.dropbox.appKey }),
     h('p', { class: 'small muted', text: 'Needed when you connect another device. It is also printed on this vault\'s recovery sheet and carried in backup packages. It is not a password.' }),
@@ -1443,6 +1444,7 @@ function showSync() {
   b.title = d.err || (d.last ? 'Last synced ' + fmtDate(d.last) + '. Tap to sync now.' : 'Tap to sync now.');
 }
 function queueSync(ms) {
+  vsSoon();
   if (!S.session || !(S.vault.sync && S.vault.sync.dropbox)) return;
   clearTimeout(S.syncTimer); S.syncTimer = setTimeout(() => syncNow(false), ms);
 }
@@ -1880,7 +1882,7 @@ function meetPanel() {
     rows.length ? h('div', { class: 'stack', id: 'meet-list', style: 'gap:.4rem' }, rows)
       : dbx || RELAY ? h('p', { class: 'small muted', id: 'meet-none', text: dbx ? 'No other devices seen yet. On the other device, unlock this vault and open the Send tab.' : 'No devices remembered yet. Connect once with a short code and the two devices remember each other.' })
       : h('p', { class: 'small muted', id: 'meet-off', text: 'Unlock a vault that syncs with Dropbox on each device, and your devices appear here, ready to connect without a code.' }),
-    RELAY ? h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'rl-show', disabled: !!dialing, onclick: rlShow }, 'Show a short code'), h('button', { class: 'btn', id: 'rl-enter', disabled: !!dialing, onclick: rlEnter }, 'Enter a short code')) : null,
+    RELAY ? h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'rl-show', disabled: !!dialing, onclick: () => { if (!F.link) rlShow().then(l => l && adoptLink(l)); } }, 'Show a short code'), h('button', { class: 'btn', id: 'rl-enter', disabled: !!dialing, onclick: () => { if (!F.link) rlEnter().then(l => l && adoptLink(l)); } }, 'Enter a short code')) : null,
     dbx || RELAY ? h('div', { class: 'row small' }, h('span', { class: 'muted', id: 'meet-me', text: 'This device appears as "' + meetName() + '".' }), h('button', { class: 'link', type: 'button', id: 'meet-rename', onclick: rename }, 'Rename')) : null,
     (() => {      // after an accidental drop: say what the automatic reconnect is doing, or why it cannot
       if (!F.dropped || F.link) return null;
@@ -1947,12 +1949,13 @@ function rlHint(text) {
   const parts = String(text || '').toLowerCase().match(/[a-z]+/g) || []; if (!parts.length) return '';
   return parts.slice(0, 3).map(p => { if (CODE_SET.has(p)) return p; const m = CODE_WORDS.filter(w => w.startsWith(p)); return m.length === 1 ? m[0] : m.length ? p + '…' : p + '?'; }).join(' ');
 }
-function rlShow() {
-  if (F.link) return;
+// Both resolve to a connected link, or to nothing if it was cancelled or failed. `vault` changes only the wording: the link itself is the same.
+function rlShow(vault) {
+  return new Promise(done => {
   const words = []; while (words.length < 3) { const w = CODE_WORDS[Tools.pick(CODE_WORDS.length)]; if (!words.includes(w)) words.push(w); }
   const code = words.join(' '); let stop = false, shut = () => {}, o = null;
   modal('Short code', close => { shut = close;
-    return h('div', { class: 'stack' }, h('p', { text: 'On the other device choose "Enter a short code" in the Send tab and type these three words:' }),
+    return h('div', { class: 'stack' }, h('p', { text: vault ? 'On the other device, open this vault\'s Settings and choose "Sync with another device", or "Receive from another device" on the first screen if it does not have the vault yet. Then choose "Enter a short code" and type these three words:' : 'On the other device choose "Enter a short code" in the Send tab and type these three words:' }),
       h('div', { class: 'sk', id: 'rl-code', text: 'Preparing…' }), h('p', { class: 'small muted', id: 'rl-wait', text: 'Waiting for the other device. The code works once and runs out in 5 minutes.' }),
       h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', id: 'rl-cancel', onclick: () => { stop = true; close(); } }, 'Cancel'))); }, { sticky: true });
   (async () => {
@@ -1963,16 +1966,16 @@ function rlShow() {
       const shown = $('#rl-code'); if (shown) shown.textContent = code;         // only shown once the other device can actually use it
       let ans = null; for (let i = 0; i < 150 && !stop && !ans; i++) { await sleep(2000); if (!stop) ans = (await rlCall({ get: [ab] })).get[0]; }
       rlCall({ del: [ob, ab] }).catch(() => {});
-      if (stop) { o.cancel(); return; }
+      if (stop) { o.cancel(); return done(); }
       if (!ans) throw new Error('Nobody entered the code before it ran out.');
       const wait = $('#rl-wait'); if (wait) wait.textContent = 'Step 2 of 2: the other device entered the code. Making the direct connection between the two devices…';
-      const link = await o.accept(await k.open(ans)); o = null; link.verified = 'code'; shut(); adoptLink(link);
-    } catch (e) { if (o) o.cancel(); shut(); if (!stop) toast((e && e.message) || 'Could not connect.'); }
+      const link = await o.accept(await k.open(ans)); o = null; link.verified = 'code'; shut(); done(link);
+    } catch (e) { if (o) o.cancel(); shut(); if (!stop) toast((e && e.message) || 'Could not connect.'); done(); }
   })();
+  });
 }
 function rlEnter() {
-  if (F.link) return;
-  modal('Enter a short code', close => {
+  return modal('Enter a short code', close => {
     const hint = h('div', { class: 'small muted mono', id: 'rl-hint', 'aria-live': 'polite' });
     const input = h('input', { id: 'rl-in', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', placeholder: 'three words', oninput: e => { hint.textContent = rlHint(e.target.value); } }), go = h('button', { class: 'btn primary', type: 'submit', id: 'rl-go' }, 'Connect');
     const stage = h('p', { class: 'small', id: 'rl-stage', 'aria-live': 'polite' }), say = t => { stage.textContent = t; };
@@ -1988,7 +1991,7 @@ function rlEnter() {
       say('Step 3 of 3: the relay has done its part. Making the direct connection between the two devices (up to a minute)…');
       let link; try { link = await Promise.race([a.link, sleep(60000).then(() => { a.cancel(); throw new Error('The two devices found each other but could not connect directly. That is the network between them, not the code: check both are on the same Wi-Fi, with no VPN or private relay on either, and that the Wi-Fi is not a guest network.'); })]); }
       catch (e) { say(''); throw e; }
-      link.verified = 'code'; close(); adoptLink(link);
+      link.verified = 'code'; close(link);
     }));
     return f; });
 }
@@ -2001,7 +2004,7 @@ function rlGreet(link) {
 }
 function rlRemember(link, secret) {
   if (!RELAY || !link.peer || !link.verified || Rl.peers.some(p => p.id === link.peer)) return false;
-  Rl.peers.push({ id: link.peer, name: link.peerName || 'Another device', secret, at: Date.now() }); Rl.peers = Rl.peers.slice(-20); rlSave();
+  Rl.peers.push({ id: link.peer, name: link.peerName || 'Another device', secret, at: Date.now() }); Rl.peers = Rl.peers.slice(-12); rlSave();
   toast('This device will remember ' + (link.peerName || 'the other device') + ', so next time no code is needed.'); return true;
 }
 async function rlTick() {
@@ -2047,6 +2050,113 @@ async function rlConnect(p, quiet) {
 }
 setInterval(rlTick, 6000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.view === 'send' && !F.link) { Rl.lastSeen = 0; setTimeout(rlTick, 400); } });
+
+// ---------- keeping a vault in step with remembered devices, directly ----------
+// While a vault is open, this device leaves a sealed "this vault is open here, and this is a fingerprint of its state" note for each
+// device it remembers. When two devices see different fingerprints, one calls the other and they sync over a direct link.
+// The labels include the vault, so only a remembered device that has the same vault can find or read them.
+const Vs = { rows: [], busy: false, active: null, link: null, put: '', putAt: 0, tried: new Map(), quietUntil: 0, err: '', last: 0, at: 0, soon: 0 };
+const vsOn = () => !!(RELAY && S.session && S.vault && !(S.vault.settings && S.vault.settings.peerSync === false));
+const vsWho = () => ({ id: ME, name: meetName(), known: id => (Rl.peers.find(p => p.id === id) || {}).secret || '' });
+const vsLabel = (vid, kind, id) => 'vault|' + vid + '|' + kind + '|' + id;
+async function vsMark() {
+  const v = S.vault, state = (await Store.manifest(v.id)).map(m => m.id + ':' + m.mt + ':' + m.dv).sort().join('|') + '#' + (v.meta ? v.meta.mt + ':' + v.meta.dv : '');
+  return VN.b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(state)))).slice(0, 22);
+}
+// called after a sync in which the other device proved it holds this vault
+function vsRemember(peer) {
+  if (!RELAY || !peer) return;
+  const old = Rl.peers.find(p => p.id === peer.id);
+  if (old) { old.name = peer.name; if (peer.secret) { old.secret = peer.secret; Rl.keys.delete(peer.id); } }
+  else if (peer.secret) Rl.peers.push({ id: peer.id, name: peer.name, secret: peer.secret, at: Date.now() });
+  Rl.peers = Rl.peers.slice(-12); rlSave();
+}
+function vsStop() {        // on lock: end any sync in progress and take this vault's notes down
+  clearTimeout(Vs.soon); const keys = Vs.rows.map(r => r.mine).filter(Boolean); if (Vs.link) Vs.link.close();
+  if (keys.length && Vs.putAt) rlCall({ del: keys }).catch(() => {});
+  Vs.rows = []; Vs.put = ''; Vs.putAt = 0; Vs.tried.clear(); Vs.err = '';
+}
+async function vsTick() {
+  if (!vsOn() || Vs.busy || Vs.active || !Rl.peers.length || Date.now() < Vs.quietUntil) return;
+  Vs.busy = true; Vs.at = Date.now(); const session = S.session, vid = S.vault.id;
+  try {
+    const mark = await vsMark(), rows = [];
+    for (const p of Rl.peers.slice(-12)) { const k = await rlPeerKeys(p); rows.push({ p, k, mine: await k.box(vsLabel(vid, 'open', ME)), theirs: await k.box(vsLabel(vid, 'open', p.id)), offer: await k.box(vsLabel(vid, 'offer', ME)) }); }
+    const put = Vs.put !== mark || Date.now() - Vs.putAt > 40000 ? await Promise.all(rows.map(async r => ({ k: r.mine, v: await r.k.seal(mark), ttl: 100 }))) : [];
+    const got = (await rlCall({ get: rows.flatMap(r => [r.theirs, r.offer]), put })).get;
+    if (S.session !== session) return;
+    if (put.length) { Vs.put = mark; Vs.putAt = Date.now(); }
+    let call = null, offer = null;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i]; r.mark = null; if (got[i * 2]) { try { r.mark = await r.k.open(got[i * 2]); } catch (e) {} }
+      r.same = r.mark === mark;
+      if (got[i * 2 + 1] && !offer) offer = { r, sealed: got[i * 2 + 1] };
+      const t = Vs.tried.get(r.p.id);
+      if (!call && r.mark && !r.same && ME < r.p.id && !(t && ((t.ok && t.pair === mark + r.mark) || (!t.ok && Date.now() < t.until)))) call = r;
+    }
+    Vs.rows = rows; Vs.err = '';
+    if (offer) vsRun(offer.r, offer.sealed); else if (call) vsRun(call, null);
+  } catch (e) { Vs.err = (e && e.message) || 'The relay could not be reached.'; Vs.quietUntil = Date.now() + 60000; }
+  finally { Vs.busy = false; vsPaint(); }
+}
+// one sync with one device: answering its call (sealed) or calling it
+async function vsRun(r, sealed, loud) {
+  if (Vs.active || !S.session) return;
+  Vs.active = r.p.id; vsPaint(); const session = S.session, vid = S.vault.id; let link = null, o = null, failed = '';
+  const gone = () => { if (S.session !== session) throw new Error('The vault was locked.'); };
+  const answer = async s => {
+    rlCall({ del: [r.offer] }).catch(() => {});
+    const a = await Peer.answer(await r.k.open(s));
+    await rlCall({ put: [{ k: await r.k.box(vsLabel(vid, 'answer', r.p.id)), v: await r.k.seal(a.code), ttl: 120 }] });
+    return Promise.race([a.link, sleep(45000).then(() => { a.cancel(); throw new Error('The two devices found each other but could not connect directly. Check both are on the same Wi-Fi.'); })]);
+  };
+  try {
+    if (sealed) link = await answer(sealed);
+    else {
+      const out = await r.k.box(vsLabel(vid, 'offer', r.p.id)), back = await r.k.box(vsLabel(vid, 'answer', ME)); o = await Peer.offer();
+      await rlCall({ put: [{ k: out, v: await r.k.seal(o.code), ttl: 60 }], del: [back] });
+      for (let i = 0; i < 22 && !link; i++) {
+        await sleep(2000); gone(); const [ans, theirs] = (await rlCall({ get: [back, r.offer] })).get;
+        if (ans) { rlCall({ del: [out, back] }).catch(() => {}); link = await o.accept(await r.k.open(ans)); o = null; }
+        else if (theirs && ME > r.p.id) { o.cancel(); o = null; rlCall({ del: [out] }).catch(() => {}); link = await answer(theirs); }      // both called at once: the lower id's call wins
+      }
+      if (!link) { rlCall({ del: [out] }).catch(() => {}); throw new Error(r.p.name + ' did not answer.'); }
+    }
+    gone(); Vs.link = link; await saveCurrent();
+    for (let i = 0; i < 60 && S.syncing; i++) await sleep(500);
+    gone(); S.syncing = true; let st;
+    try { st = await Peer.exchange(ctx(), link, null, vsWho(), 30000); } finally { S.syncing = false; }
+    gone(); if (!st.peer || st.peer.id !== r.p.id) throw new Error('The device that answered is not the one expected.');
+    vsRemember(st.peer); if (st.pulled || st.conflicts || st.metaChanged) await afterPull(st);
+    Vs.last = Date.now(); S.unsynced = true; queueSync(1000);
+    Vs.tried.set(r.p.id, { ok: true, pair: (await vsMark()) + (r.mark || '') });
+    if (st.pulled || st.pushed || loud) toast('Synced with ' + st.peer.name + ': ' + st.pulled + ' in, ' + st.pushed + ' out.' + (st.conflicts ? ' ' + st.conflicts + ' note(s) changed on both; the earlier versions are in History.' : ''));
+  } catch (e) {
+    failed = (e && e.message) || 'The sync did not finish.'; const t = Vs.tried.get(r.p.id), n = t && !t.ok ? t.n + 1 : 1;
+    if (S.session === session) { Vs.tried.set(r.p.id, { ok: false, n, until: Date.now() + Math.min(300, 15 * 2 ** n) * 1000, why: failed }); if (loud) toast(failed); }
+  } finally {
+    if (o) o.cancel(); if (link) link.close(); Vs.link = null; Vs.active = null; vsPaint(); showSync(); setTimeout(vsTick, 1500);
+  }
+}
+function vsPanel() {
+  const box = h('div', { class: 'stack', id: 'vs-list', style: 'gap:.4rem' }); if (!RELAY) { box.hidden = true; return box; }
+  if (!Rl.peers.length) { box.append(h('p', { class: 'small muted', id: 'vs-none', text: 'Once two devices have connected, they remember each other. After that they sync by themselves whenever both have this vault unlocked, with no code.' })); return box; }
+  if (!vsOn()) { box.append(h('p', { class: 'small muted', id: 'vs-off', text: 'Syncing by itself with your remembered devices is switched off for this vault on this device.' })); return box; }
+  for (const p of Rl.peers) {
+    const r = Vs.rows.find(x => x.p.id === p.id), t = Vs.tried.get(p.id), busyNow = Vs.active === p.id;
+    const text = busyNow ? 'Syncing…' : r && r.same ? 'In step' : r && r.mark ? (t && !t.ok ? 'Last try: ' + t.why : 'Here now, about to sync') : 'Does not have this vault unlocked right now';
+    box.append(h('div', { class: 'row', style: 'justify-content:space-between', 'data-vs': p.id }, h('div', {}, h('strong', { text: p.name }), h('div', { class: 'small ' + (r && r.same ? 'good' : 'muted'), text })),
+      h('button', { class: 'btn small', type: 'button', disabled: !(r && r.mark) || !!Vs.active, onclick: () => vsRun(r, null, true) }, 'Sync now')));
+  }
+  if (Vs.last) box.append(h('p', { class: 'small muted', text: 'Last direct sync ' + fmtDate(Vs.last) + '.' }));
+  if (Vs.err) box.append(h('p', { class: 'small bad', text: Vs.err }));
+  return box;
+}
+const vsPaint = () => { const el = $('#vs-list'); if (el) el.replaceWith(vsPanel()); };
+// every 5 seconds while another device has this vault open, every 10 otherwise, and soon after anything is saved
+setInterval(() => { if (Date.now() - Vs.at > 9000 || Vs.rows.some(r => r.mark)) vsTick(); }, 5000);
+function vsSoon() { if (!vsOn() || !Rl.peers.length) return; clearTimeout(Vs.soon); Vs.soon = setTimeout(vsTick, 1500); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.session) setTimeout(vsTick, 500); });
 
 // ---- direct transfer between two paired devices ----
 async function connectFiles() { const link = await pairDialog(); if (link) adoptLink(link); }
@@ -2666,7 +2776,12 @@ function scanTextQR() {
 const checkWords = link => link && link.check ? [0, 1, 2, 3].map(i => WORDS[(((link.check[i * 4] << 24) | (link.check[i * 4 + 1] << 16) | (link.check[i * 4 + 2] << 8) | link.check[i * 4 + 3]) >>> 0) % WORDS.length]).join(' ') : '';
 const checkLine = (link, id) => { if (link && link.verified) return h('div', { class: 'small good', id: id + '-verified', text: link.verified === 'code' ? 'Verified by the short code: only a device that was given the code could have connected.' : link.verified === 'paired' ? 'Verified: this is a device you have connected to before.' : 'Verified: the other device proved it holds this vault\'s key, so there is nothing to compare.' }); const w = checkWords(link); return w ? h('div', { class: 'notice', id }, h('div', { class: 'small', text: 'Safety check: the other device should show these same four words. If it does not, someone may be in the middle; disconnect.' }), h('strong', { class: 'mono', id: id + '-words', text: w })) : null; };
 // Walks two devices through exchanging pairing codes. Resolves to an open link, or undefined if cancelled.
-function pairDialog() {
+// pairing for a vault: the usual dialog, with short codes offered first where there is a relay
+async function pairVault() {
+  const r = await pairDialog(true);
+  return r === 'show' ? rlShow(true) : r === 'enter' ? rlEnter() : r;
+}
+function pairDialog(short) {
   if (!Peer.supported()) { toast('This browser cannot make direct connections to other devices.'); return Promise.resolve(undefined); }
   let cleanup = [];
   const stopAll = () => { for (const f of cleanup.splice(0)) { try { f(); } catch (e) {} } };
@@ -2679,7 +2794,7 @@ function pairDialog() {
         h('textarea', { id: 'pair-code', class: 'mono small', readonly: true, rows: 3, 'aria-label': 'Pairing code as text', value: code }),
         h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => copyText(code, 'Code copied') }, 'Copy code'),
           navigator.share ? h('button', { class: 'btn small', type: 'button', id: 'pair-share', onclick: () => { navigator.share({ text: code }).catch(() => {}); } }, 'Send code another way') : null),
-        h('p', { class: 'small muted', text: 'No camera? Copy the code and send it to yourself by any message or email app, then paste it on the other device. The four safety words shown after connecting confirm nobody altered it on the way.' }));
+        h('p', { class: 'small muted', text: 'No camera? Copy the code and send it to yourself by any message or email app, then paste it on the other device. ' + (short ? 'After connecting, each device proves it holds this vault\'s key, so an altered code is caught.' : 'The four safety words shown after connecting confirm nobody altered it on the way.') }));
     };
     const reader = (label, onCode) => {
       const input = h('textarea', { id: 'pair-in', class: 'mono small', rows: 3, placeholder: 'Or paste the code here', 'aria-label': label });
@@ -2724,10 +2839,13 @@ function pairDialog() {
         }), cancel());
     };
     box.replaceChildren(
-      h('p', { text: 'Open the app on both devices, on the same WiFi. Choose "Show a code" on one and "Read a code" on the other.' }),
+      short && RELAY ? h('div', { class: 'stack', style: 'gap:.5rem' }, h('p', { text: 'Open the app on both devices, on the same WiFi. Show a short code on one and enter it on the other.' }),
+        h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', id: 'pair-short-show', onclick: () => close('show') }, 'Show a short code'), h('button', { class: 'btn primary', type: 'button', id: 'pair-short-enter', onclick: () => close('enter') }, 'Enter a short code')),
+        h('p', { class: 'small muted', text: 'Or use a QR code or a long code, which needs nothing in between:' })) : null,
+      short && RELAY ? null : h('p', { text: 'Open the app on both devices, on the same WiFi. Choose "Show a code" on one and "Read a code" on the other.' }),
       h('div', { class: 'row' },
-        h('button', { class: 'btn primary', type: 'button', id: 'pair-show', onclick: e => busy(e.target, 'Preparing…', showOffer)() }, 'Show a code'),
-        h('button', { class: 'btn primary', type: 'button', id: 'pair-read', onclick: readOffer }, 'Read a code')),
+        h('button', { class: 'btn' + (short && RELAY ? '' : ' primary'), type: 'button', id: 'pair-show', onclick: e => busy(e.target, 'Preparing…', showOffer)() }, 'Show a code'),
+        h('button', { class: 'btn' + (short && RELAY ? '' : ' primary'), type: 'button', id: 'pair-read', onclick: readOffer }, 'Read a code')),
       h('p', { class: 'small muted', text: 'The devices connect straight to each other. Only encrypted data crosses, and the Secret Key and passphrase never do.' }), cancel());
     return box;
   }, { sticky: true });
@@ -2736,18 +2854,19 @@ async function runPeer(link, hello) {
   const session = S.session;
   toast('Connected. Comparing the two copies…');
   try {
-    const st = await Peer.exchange(ctx(), link, hello);
+    const st = await Peer.exchange(ctx(), link, hello, vsWho()); if (st.peer) { link.verified = 'vault'; vsRemember(st.peer); setTimeout(vsTick, 3000); }
     if (S.session === session) { if (st.pulled || st.conflicts || st.metaChanged) await afterPull(st); S.unsynced = true; queueSync(1000); }
     await modal('The two devices are in step', close => h('div', { class: 'stack' },
       checkLine(link, 'peer-check'),
       h('p', { id: 'peer-result', text: st.pulled + ' item(s) received and ' + st.pushed + ' sent.' + (st.conflicts ? ' ' + st.conflicts + ' note(s) had been changed on both devices; the earlier versions are in History.' : '') + (st.rejected ? ' ' + st.rejected + ' item(s) failed their integrity check and were ignored.' : '') }),
+      RELAY && st.peer && vsOn() ? h('p', { class: 'small muted', id: 'peer-remembered', text: 'This device now remembers ' + st.peer.name + '. From now on they sync by themselves whenever both have this vault unlocked.' }) : null,
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', id: 'peer-done', onclick: () => close() }, 'Done'))));
   } catch (e) { toast((e && e.message) || 'The sync did not finish.'); }
   finally { link.close(); }
 }
 // From the first screen: receive a vault from another device, or bring a locked one up to date.
 async function receiveVault() {
-  const link = await pairDialog(); if (!link) return;
+  const link = await pairVault(); if (!link) return;
   try {
     const hello = await Promise.race([link.next('hello'), new Promise((_, rej) => setTimeout(() => rej(new Error('The other device did not start a sync. Choose "Sync with another device" in its vault settings.')), 60000))]);
     if (!/^[0-9a-f-]{36}$/.test(String(hello.vaultId))) throw new Error('The other device sent something unexpected.');

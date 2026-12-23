@@ -4,7 +4,14 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.26.0, with the relay switched on.
+**Release status:** the live web app is at 0.27.0, with the relay switched on.
+
+## 0.27.0 (23 Dec 2026) Vaults sync between your devices by themselves
+- **Short codes for vault sync.** "Sync with another device" and "Receive from another device" now offer a three-word code, with the QR and long code still there. Without a relay, only the long form is shown.
+- **Remembered devices.** Devices that have synced a vault remember each other, as in the Send tab, and the two lists are shared. Whenever two remembered devices on the same network both have the same vault unlocked, they sync by themselves, usually within about 10 to 15 seconds of a change.
+- Settings lists each remembered device with its state and a "Sync now" button. Syncing by itself can be switched off per vault, per device.
+- When syncing a vault, each device now proves it holds the vault's key over that very connection, so there are no safety words to compare and a device in the middle is refused. If the other device runs an older version, the words are still shown.
+- At most 12 devices are remembered (was 20).
 
 ## 0.26.0 (23 Dec 2026) Notes open for reading
 - A saved note now opens in a read view: title, folder and tags, text, sensitive fields (hidden until you press Show) and files, with nothing that can be changed by accident. Tick boxes still work there.

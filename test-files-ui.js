@@ -178,7 +178,7 @@ const bytes = (n, seed) => { const b = Buffer.alloc(n); let x = seed >>> 0 || 1;
   // text over the connection, and as an encrypted block that can travel through any channel
   const SECRET = 'wifi password: TANGERINE-42 \u2713\nsecond line';
   await A.page.fill('#t-text', SECRET); await A.page.click('#t-send'); await A.toast('The other device has it');
-  await B.page.waitForSelector('#t-received'); assert.strictEqual(await B.page.inputValue('#t-received textarea'), SECRET); assert.strictEqual(await A.page.inputValue('#t-text'), '');
+  await B.page.waitForSelector('#t-received'); assert.strictEqual(await B.page.inputValue('#t-received textarea'), SECRET); await A.page.waitForFunction(() => document.querySelector('#t-text').value === '', null, { timeout: 10000 });      // cleared once the other device confirms
   await A.page.fill('#t-text', SECRET); await A.page.click('#t-enc'); await A.setPass(); await A.page.waitForSelector('#t-out');
   const block = await A.page.inputValue('#t-out');
   assert(block.startsWith('-----VAULT NOTES ENCRYPTED TEXT-----\n') && block.trim().endsWith('-----END VAULT NOTES ENCRYPTED TEXT-----')); assert(!block.includes('TANGERINE') && !block.includes('wifi'));

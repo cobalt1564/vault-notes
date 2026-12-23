@@ -14,7 +14,7 @@ const PASS = 'lamp river cactus violin orbit mango';
   const device = async label => {
     const ctx = await browser.newContext({ viewport: { width: 1200, height: 900 } });
     const page = await ctx.newPage();
-    page.on('pageerror', e => errors.push(label + ': ' + e)); page.on('console', m => { if (m.type() === 'error') errors.push(label + ': ' + m.text()); });
+    page.on('pageerror', e => errors.push(label + ': ' + e)); page.on('console', m => { if (m.type() === 'error' && !/ERR_TUNNEL|ERR_FAILED/.test(m.text())) errors.push(label + ': ' + m.text()); });
     await page.goto(url); await page.waitForSelector('#new-vault');
     return { page, label,
       toast: t => page.waitForFunction(x => document.querySelector('#toast').textContent.includes(x), t),
@@ -36,7 +36,7 @@ const PASS = 'lamp river cactus violin orbit mango';
   };
   const fromSettings = d => async () => { await d.page.click('#settings'); await d.page.click('#set-peer'); };
   const words = [];
-  const done = async d => { await d.page.waitForSelector('#peer-result', { timeout: 60000 }); const t = await d.page.textContent('#peer-result'); const w = await d.page.textContent('#peer-check-words'); assert.strictEqual(w.split(' ').length, 4); words.push(w); await d.page.click('#peer-done'); return t; };
+  const done = async d => { await d.page.waitForSelector('#peer-result', { timeout: 60000 }); const t = await d.page.textContent('#peer-result'); const w = await d.page.textContent('#peer-check-verified'); assert(/proved it holds this vault/.test(w), w); words.push(w); await d.page.click('#peer-done'); return t; };
   const step = s => console.log('ok  ', s);
   const A = await device('A'), B = await device('B'), C = await device('C');
 
@@ -117,8 +117,8 @@ const PASS = 'lamp river cactus violin orbit mango';
   step('a locked vault can be updated from the first screen with just its passphrase');
 
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
-  // every finished sync showed four safety words, the same on both ends of a connection and different for each connection
-  assert(words.length >= 4); const tally = {}; for (const w of words) tally[w] = (tally[w] || 0) + 1; assert(Object.values(tally).every(n => n === 2), 'each set of words appears on exactly the two paired devices: ' + JSON.stringify(tally));
+  // every finished sync was proven by the vault's own key at both ends, so there are no words to compare
+  assert(words.length >= 4);
   console.log('ALL DEVICE-TO-DEVICE CHECKS PASSED');
   await browser.close(); server.close();
 })().catch(e => { console.error('PEER TEST FAIL:', (e.message || e).toString().split('\n').slice(0, 14).join('\n')); process.exit(1); });

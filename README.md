@@ -2,7 +2,7 @@
 
 Encrypted notes, plus tools for encrypting and moving files, in a single HTML file. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
 
-**Status:** personal project, version 0.26.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
+**Status:** personal project, version 0.27.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
 
 ## Use it
 
@@ -30,7 +30,7 @@ Works without a vault and stores nothing.
 Every item carries a change stamp signed with a key derived from the vault's master key, so a storage service can neither forge a deletion nor roll a note back. When two devices change the same note, the later edit wins and the earlier one is kept in that note's History.
 
 - **Dropbox:** uses an *App folder* app you register yourself (Scoped access; permissions `files.metadata.read`, `files.content.read`, `files.content.write`). Sign-in is PKCE with the copy-code flow; no app secret is used. The folder holds `index.json`, batched `seg/*.json` files and one file per attachment.
-- **Device to device:** two browsers on the same network pair by exchanging two codes (QR or paste) and connect directly over WebRTC with no relay servers configured.
+- **Device to device:** two browsers on the same network pair by exchanging two codes (QR or paste) and connect directly over WebRTC with no relay servers configured. With a relay set up, three-word codes replace the long ones, and devices that have met sync by themselves whenever both have the same vault unlocked.
 
 ## Build and test
 
@@ -54,6 +54,7 @@ node test-security.js  # fixes from the security review
 node test-meet.js      # devices connecting through a simulated Dropbox, no code
 node test-relay.js     # the relay service, with stand-in storage
 node test-relay-ui.js  # short codes and remembered devices through the relay
+node test-vault-sync.js # vault sync by short code and between remembered devices
 ```
 
 The browser tests need Playwright and Chrome. The Dropbox test runs against a simulation of Dropbox's documented HTTP behaviour, not the real service.
