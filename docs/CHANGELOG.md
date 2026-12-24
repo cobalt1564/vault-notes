@@ -10,7 +10,7 @@ Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.co
 - **Fixed:** on a phone, Settings and other pop-ups were cut off down the right-hand side: long buttons, text and the Done button ran past the edge. Long buttons now wrap.
 - **Fixed:** tapping some text boxes (pairing codes, short codes, search) made an iPhone zoom in, because their text was under 16px.
 - The top bar in a vault is tidier on a phone: name and buttons on one line, search and New note on the next. A note's buttons fit on one line.
-- When a passkey is refused, the app now suggests locking and unlocking the password manager. That cleared "This passkey could not be used to sign in" from 1Password in Edge on iPhone.
+- When a passkey is refused, the app now suggests locking and unlocking the password manager. That has sometimes, not always, cleared "This passkey could not be used to sign in" from 1Password in Edge on iPhone; the cause is not yet known.
 - Small buttons and links are bigger targets on touch screens, and the page fits the visible screen when the browser's toolbars show.
 
 ## 0.28.2 (24 Dec 2026)
