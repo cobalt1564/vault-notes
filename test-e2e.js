@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.28.0'));
+  assert((await page.textContent('body')).includes('v0.28.1'));
   await shot('1-picker-empty');
 
   // create: a weak password, and a hint containing the password, are pointed out before going ahead
@@ -170,7 +170,14 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   await page.click('#settings'); await page.click('#set-bio'); await page.fill('#ask-pass', PASS); await page.click('.modal button[type=submit]');
   await page.check('#bio-m-bio'); await page.check('#bio-existing'); await page.click('#bio-save'); await toastHas('Biometric unlock is on');
   assert.strictEqual(await countKeys(), keysBefore, 'no new passkey was created');
-  await relock(); await page.click('#ul-bio'); await page.waitForSelector('#list .item');
+  assert.strictEqual(await page.evaluate(() => S.vault.bio.pick), true);
+  // unlocking asks the same way setup did: without naming the passkey
+  await page.evaluate(() => { const g = navigator.credentials.get.bind(navigator.credentials); window.__asked = []; navigator.credentials.get = o => { window.__asked.push(!!o.publicKey.allowCredentials); return g(o); }; });
+  await relock(); assert.strictEqual(await page.locator('#ul-biopick').count(), 0); await page.click('#ul-bio'); await page.waitForSelector('#list .item'); assert.deepStrictEqual(await page.evaluate(() => window.__asked), [false]);
+  // a setup from before this version is put right from the unlock screen, and stays right
+  await page.evaluate(async () => { delete S.vault.bio.pick; await Store.putVault(S.vault); window.__asked = []; });
+  await relock(); await page.click('#ul-biopick'); await page.click('#ul-bio'); await page.waitForSelector('#list .item'); assert.deepStrictEqual(await page.evaluate(() => [window.__asked, S.vault.bio.pick]), [[false], true]);
+  await page.evaluate(() => { window.__asked = []; }); await relock(); await page.click('#ul-bio'); await page.waitForSelector('#list .item'); assert.deepStrictEqual(await page.evaluate(() => window.__asked), [false]);
   await setBio('off');
   step('biometric unlock can be set up with a passkey that already exists, creating no new one, and it unlocks the vault');
 

@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.28.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.28.1** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -59,7 +59,7 @@ Changing the passphrase, Secret Key or derivation method re-encrypts only the ma
 
 **Quantum resistance.** Vaults, packages, sync data and passphrase archives use only symmetric cryptography and hashing, for which no practical quantum attack is known. Personal keys and signatures (P-256) are not resistant, and the live device-to-device link depends on the browser's DTLS, which is not assumed to be.
 
-**Biometric unlock** uses a passkey with the WebAuthn PRF extension. Biometrics: `HKDF(prf)` wraps MK. Biometrics + PIN: `HKDF(prf ‖ PBKDF2(PIN))` wraps MK. Biometrics + passphrase: `HKDF(prf)` wraps the Secret Key, which is removed from readable storage. The first two modes require the passphrase every 14 days.
+**Biometric unlock** uses a passkey with the WebAuthn PRF extension. Biometrics: `HKDF(prf)` wraps MK. Biometrics + PIN: `HKDF(prf ‖ PBKDF2(PIN))` wraps MK. Biometrics + passphrase: `HKDF(prf)` wraps the Secret Key, which is removed from readable storage. The first two modes require the passphrase every 14 days. A passkey made on the device is named in the unlock request; a reused one (`bio.pick`) is requested without naming it, as at setup, and the returned id is checked against the stored one.
 
 ## Sync design
 

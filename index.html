@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-EpVoXKwGEY3n5bU2TzvUrB/+P6ITDdRr05p/E1HjgpE=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-zk1rYhLJVoiHiid11/IX/3qZCeWmbxZBjrGGDbbbB9Y=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-EpVoXKwGEY3n5bU2TzvUrB/+P6ITDdRr05p/E1HjgpE=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-du/QuttqshsjRDA5h4UmiR5JEKwpKbZIC5cSfjn6ybM=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -1624,7 +1624,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.28.0';
+const APP_VERSION = '0.28.1';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1794,14 +1794,17 @@ const Bio = {
     catch (e) { throw Bio.explain(e); }
     const r = a.getClientExtensionResults().prf;
     if (!r || !r.results || !r.results.first) throw new Error('That passkey did not release a key in this browser, so it cannot be reused here. Untick the box to create a new one instead.');
-    return { credId: new Uint8Array(a.rawId), prfSalt, prfOut: new Uint8Array(r.results.first) };
+    return { credId: new Uint8Array(a.rawId), prfSalt, prfOut: new Uint8Array(r.results.first), pick: true };
   },
-  async prf(bio) {
-    let a;
+  // A reused passkey (bio.pick) is asked for the same way it was at setup: without naming it, so the password manager offers its
+  // list. Naming it works for a passkey made on the device, but 1Password's browser extension has refused that request for a synced one.
+  async prf(bio, pick) {
+    let a; const open = !!(pick || bio.pick);
     try {
       a = await navigator.credentials.get({ publicKey: { challenge: VN.rand(32), userVerification: 'required', timeout: 120000,
-        allowCredentials: [{ type: 'public-key', id: bio.credId, transports: ['internal'] }], extensions: { prf: { eval: { first: bio.prfSalt } } } } });
+        ...(open ? {} : { allowCredentials: [{ type: 'public-key', id: bio.credId, transports: ['internal'] }] }), extensions: { prf: { eval: { first: bio.prfSalt } } } } });
     } catch (e) { throw Bio.explain(e); }
+    if (open && VN.b64(new Uint8Array(a.rawId)) !== VN.b64(bio.credId)) throw new Error('That is a different passkey from the one this vault was set up with. Try again and choose the other one.');
     const r = a.getClientExtensionResults().prf;
     if (!r || !r.results || !r.results.first) throw new Error('Your device confirmed you but did not release the key. Use the passphrase instead.');
     return new Uint8Array(r.results.first);
@@ -2183,17 +2186,19 @@ function viewUnlock() {
     const form = h('form', { class: 'card' }, pin && h('label', {}, 'PIN', pin),
       h('p', { class: 'small muted', text: 'Your device will ask for your face, fingerprint or screen lock.' }),
       h('div', { class: 'row end' }, back, btn),
-      h('p', { class: 'small muted' }, h('button', { class: 'link', type: 'button', id: 'ul-usepass', onclick: () => { S.usePass = true; render(); } }, 'Use the passphrase instead')));
+      h('p', { class: 'small muted' }, h('button', { class: 'link', type: 'button', id: 'ul-usepass', onclick: () => { S.usePass = true; render(); } }, 'Use the passphrase instead'),
+        v.bio.pick || S.bioPick ? null : [' · ', h('button', { class: 'link', type: 'button', id: 'ul-biopick', title: 'For when your password manager refuses the passkey', onclick: () => { S.bioPick = true; render(); toast('Press Unlock, then choose the passkey from the list your device shows.'); } }, 'Passkey refused? Choose it yourself')]));
     form.addEventListener('submit', busy(btn, 'Waiting for your device…', async () => {
       if (pin && !/^\d{6,12}$/.test(pin.value)) throw new Error('Enter your 6 to 12 digit PIN.');
-      const prf = await Bio.prf(v.bio);
+      const prf = await Bio.prf(v.bio, S.bioPick);
       let session;
       try { session = await VN.bioUnwrapMK(v.id, v.bio, prf, pin ? pin.value : null); }
       catch (e) {
         if (pin) { pin.value = ''; if (++S.bioTries >= 5) { S.usePass = true; S.bioTries = 0; render(); throw new Error('Too many wrong PINs. Enter the passphrase.'); } }
         throw e;
       }
-      S.bioTries = 0; await enterVault(v, session, v.sk);
+      S.bioTries = 0; if (S.bioPick && !v.bio.pick) { v.bio.pick = true; await Store.putVault(v); }      // worked this way: do it this way from now on
+      await enterVault(v, session, v.sk);
     }));
     setTimeout(() => (pin || btn).focus(), 0);
     return h('main', { class: 'screen' }, h('h1', { text: 'Unlock "' + v.name + '"' }), form);
@@ -2213,7 +2218,7 @@ function viewUnlock() {
       h('button', { class: 'link', type: 'button', id: 'ul-othersk', onclick: () => { S.askSK = true; render(); } }, strict ? 'Enter the Secret Key instead' : 'Enter that key')));
   form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
     let skStr = sk ? sk.value : v.sk;
-    if (!sk && strict) skStr = await VN.bioUnwrapSK(v.id, v.bio.skBox, await Bio.prf(v.bio));
+    if (!sk && strict) skStr = await VN.bioUnwrapSK(v.id, v.bio.skBox, await Bio.prf(v.bio, S.bioPick));
     const key = await VN.skResolve(skStr, v.id); const code = VN.skEncode(key.bytes);
     const session = await VN.openVault(v, pass.value, code); skStr = key.text;
     if (sk && !strict && !v.forgetSK) v.sk = code;
@@ -2733,7 +2738,7 @@ async function openSettings() {
       delete v.bio; await Store.putVault(v);
       return toast('Biometric unlock turned off. You can delete the passkey "Vault: ' + v.name + '" in your device\'s password settings.');
     }
-    const base = { credId: pick.en.credId, prfSalt: pick.en.prfSalt, lastPass: Date.now() };
+    const base = { credId: pick.en.credId, prfSalt: pick.en.prfSalt, lastPass: Date.now(), ...(pick.en.pick ? { pick: true } : {}) };
     if (pick.mode === 'bio+pass') { v.bio = { ...base, mode: 'bio+pass', skBox: await VN.bioWrapSK(v.id, pick.en.prfOut, S.skKey) }; v.sk = null; }
     else { const w = await VN.bioWrapMK(S.session, pick.en.prfOut, pick.mode === 'bio+pin' ? pick.pin : null); v.bio = { ...base, mode: w.mode, box: w.box, pinSalt: w.pinSalt }; if (wasStrict) v.sk = S.skKey; }
     await Store.putVault(v);

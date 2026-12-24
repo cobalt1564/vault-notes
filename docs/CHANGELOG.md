@@ -4,7 +4,12 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.28.0, with the relay switched on.
+**Release status:** the live web app is at 0.28.1, with the relay switched on.
+
+## 0.28.1 (24 Dec 2026)
+- **Fixed:** on a device set up with "Use a passkey I already have", unlocking could be refused by the password manager ("This passkey could not be used to sign in", seen with 1Password in Edge). Unlocking now asks for a reused passkey the same way setup did, which the password manager accepted.
+- Devices already set up that way: on the unlock screen choose "Passkey refused? Choose it yourself" once. The app remembers after that.
+- Not confirmed with the real 1Password yet.
 
 ## 0.28.0 (24 Dec 2026) Vault devices belong to the vault
 - Devices met by syncing a vault are now remembered inside that vault, encrypted, instead of in the list anyone using the browser can see. Their names and pairing keys are no longer readable in browser storage.
