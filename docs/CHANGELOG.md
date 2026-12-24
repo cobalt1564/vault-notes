@@ -4,7 +4,16 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.27.0, with the relay switched on.
+**Release status:** the live web app is at 0.28.0, with the relay switched on.
+
+## 0.28.0 (24 Dec 2026) Vault devices belong to the vault
+- Devices met by syncing a vault are now remembered inside that vault, encrypted, instead of in the list anyone using the browser can see. Their names and pairing keys are no longer readable in browser storage.
+- While the vault is unlocked they are also offered in the Send tab, under "From your vault". When it locks they disappear from the screen and from memory. Both devices need that vault unlocked to connect this way.
+- Devices met in the Send tab are listed all the time, as before. One met both ways is in that list and still syncs the vault.
+- If the vault locks while a connection is open, the connection is left to finish.
+- Devices can be forgotten from the vault's Settings as well as from Send.
+- **Fixed:** when a connection broke in the middle of a transfer, the sending device could forget the transfer instead of pausing it, so it never carried on. It depended on timing, and was there since 0.22.0.
+- Devices remembered before this version stay in the always-visible list, because how they were met was not recorded. To move one, forget it on both devices and sync the vault with a code.
 
 ## 0.27.0 (23 Dec 2026) Vaults sync between your devices by themselves
 - **Short codes for vault sync.** "Sync with another device" and "Receive from another device" now offer a three-word code, with the QR and long code still there. Without a relay, only the long form is shown.

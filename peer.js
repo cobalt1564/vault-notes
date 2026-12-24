@@ -96,7 +96,7 @@ const Peer = (() => {
         if (dead || ch.readyState !== 'open') throw dead || new Error('The connection to the other device closed.');
         ch.send(u8);
       },
-      get open() { return !dead; }, log,
+      get open() { return !dead && ch.readyState === 'open'; }, log,       // false as soon as the browser starts closing it, a moment before fail() hears
       close() { fail('Closed.'); },
       drop() { fail('The connection to the other device was lost.'); },          // ends the link the way a network fault would
     };

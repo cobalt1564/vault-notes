@@ -177,7 +177,7 @@ progress{width:100%;height:.6rem;accent-color:var(--accent)}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.27.0';
+const APP_VERSION = '0.28.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -545,7 +545,7 @@ async function takeSK(v, session, text) {
 async function enterVault(vault, session, sk) {
   if (await takeSK(vault, session, sk || vault.sk)) await Store.putVault(vault);
   S.vault = vault; S.session = session; S.filter = { kind: 'all' }; S.q = ''; S.pane = 'list'; S.lastActive = Date.now();
-  E.note = null; E.savedKey = null; E.isNew = false; S.unsynced = true; S.dbx = null;
+  E.note = null; E.savedKey = null; E.isNew = false; S.unsynced = true; S.dbx = null; await vsLoad();
   await Sync.migrate(ctx());
   if (vault.pendingImport) { try { await applyImport(); } catch (e) { toast('The held package could not be merged: ' + ((e && e.message) || 'unknown problem') + '.'); } }
   if (S.pendingDbx && S.pendingDbx.vaultId === vault.id) {       // this vault was just added from Dropbox: keep the connection, encrypted
@@ -568,7 +568,7 @@ async function lock(opts = {}) {
     Object.assign(T.ks, { secret: '', pieces: null, set: '', join: '', result: null });
     Object.assign(T.pk, { name: '', addCard: '', addName: '', text: '', to: '', sig: '', file: null, out: null, card: '', cardFor: null });
   }
-  vsStop(); VN.closeSession(S.session); S.session = null; S.sk = S.skKey = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.keys = null; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
+  vsStop(); vsForgetOpen(); VN.closeSession(S.session); S.session = null; S.sk = S.skKey = null; S.usePass = false; S.askSK = false; S.bioTries = 0; S.keys = null; S.notes.clear(); S.lastSnap.clear(); E.note = null; E.savedJSON = null; E.savedKey = null;
   const pinOK = S.pin && S.vault && S.pin.vaultId === S.vault.id && S.pin.until > Date.now() && !opts.full;
   try { S.vaults = await Store.vaults(); } catch (e) {}
   if (!pinOK) { S.pin = null; S.vault = null; }
@@ -1087,7 +1087,7 @@ async function openSettings() {
             h('div', { class: 'row' }, b('dbxon', 'Connect Dropbox'))),
       h('div', { class: 'stack', style: 'gap:.4rem' },
         h('p', { class: 'small muted', text: 'Or keep devices on the same WiFi in step directly, with no copy of the vault stored anywhere else.' }), vsPanel(),
-        h('div', { class: 'row' }, b('peer', 'Sync with another device'), RELAY && Rl.peers.length ? b('peerauto', vsOn() ? 'Stop syncing by itself' : 'Sync by itself with my devices') : null)),
+        h('div', { class: 'row' }, b('peer', 'Sync with another device'), allPeers().length ? b('peerauto', vsOn() ? 'Stop syncing by itself' : 'Sync by itself with my devices') : null)),
       h('h3', { text: 'Recovery and backup' }),
       h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('forgetsk', v.forgetSK ? 'Keep the Secret Key on this device again' : 'Do not keep the Secret Key on this device'), b('split', 'Split the Secret Key into pieces'), b('export', 'Export backup package')),
       !Backup.supported() ? h('p', { class: 'small muted', id: 'set-abstate', text: 'Keeping a backup file up to date automatically needs Chrome or Edge on a computer. On this device, use Export.' })
@@ -1871,24 +1871,29 @@ function meetPanel() {
     const f = h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); const n = i.value.trim(); if (!n) return toast('Enter a name.'); try { localStorage.setItem('vn-device-name', n); } catch (x) {} Meet.lastSeen = 0; if (F.link) F.link.send({ t: 'x-hello', proto: 1, id: ME, name: n }).catch(() => {}); close(); meetPaint(); meetTick(); } },
       h('label', {}, 'How this device appears to your others', i), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'meet-name-ok' }, 'Save')));
     return f; });
-  const dbx = meetReady(), seen = dbx ? Meet.devices : [], kept = RELAY ? Rl.peers.filter(p => !seen.some(d => d.id === p.id)) : [], dialing = Meet.dialing || Rl.dialing;
+  const dbx = meetReady(), seen = dbx ? Meet.devices : [], kept = allPeers().filter(p => !seen.some(d => d.id === p.id)), dialing = Meet.dialing || Rl.dialing;
   const row = (id, name, online, when, go, forget) => h('div', { class: 'row', style: 'justify-content:space-between' },
     h('div', {}, h('strong', { text: name }), h('div', { class: 'small ' + (online ? 'good' : 'muted'), text: online ? 'Here now' : when })),
     h('div', { class: 'row' }, forget ? h('a', { class: 'small', href: '#', 'data-forget': id, onclick: e => { e.preventDefault(); forget(); } }, 'Forget') : null,
       h('button', { class: 'btn small' + (online ? ' primary' : ''), 'data-meet': id, disabled: !online || !!dialing, onclick: go }, dialing === id ? 'Connecting…' : 'Connect')));
+  const keptRow = (p, away) => row(p.id, p.name, !!Rl.online[p.id], away, () => rlConnect(p), () => forgetPeer(p));
+  const own = kept.filter(p => Vs.peers.includes(p));       // only while their vault is unlocked
   const rows = [...seen.map(d => row(d.id, d.name, d.online, 'Last here ' + fmtDate(d.seen), () => meetConnect(d))),
-    ...kept.map(p => row(p.id, p.name, !!Rl.online[p.id], 'Not on its Send tab just now', () => rlConnect(p), async () => { if (await confirmBox('Forget ' + p.name + '?', 'The two devices will need a code to connect again.', 'Forget', true)) { Rl.peers = Rl.peers.filter(x => x.id !== p.id); Rl.keys.delete(p.id); rlSave(); meetPaint(); } }))];
-  return h('div', { class: 'stack', id: 'meet', style: 'gap:.45rem' }, h('h3', { text: 'Your devices' }),
+...kept.filter(p => !Vs.peers.includes(p)).map(p => keptRow(p, 'Not on its Send tab just now'))];
+  return h('div', { class: 'stack', id: 'meet', style: 'gap:.45rem' }, rows.length || !own.length ? h('h3', { text: 'Your devices' }) : null,
     rows.length ? h('div', { class: 'stack', id: 'meet-list', style: 'gap:.4rem' }, rows)
-      : dbx || RELAY ? h('p', { class: 'small muted', id: 'meet-none', text: dbx ? 'No other devices seen yet. On the other device, unlock this vault and open the Send tab.' : 'No devices remembered yet. Connect once with a short code and the two devices remember each other.' })
+      : own.length ? null : dbx || RELAY ? h('p', { class: 'small muted', id: 'meet-none', text: dbx ? 'No other devices seen yet. On the other device, unlock this vault and open the Send tab.' : 'No devices remembered yet. Connect once with a short code and the two devices remember each other.' })
       : h('p', { class: 'small muted', id: 'meet-off', text: 'Unlock a vault that syncs with Dropbox on each device, and your devices appear here, ready to connect without a code.' }),
+    own.length ? h('div', { class: 'stack', id: 'meet-vault', style: 'gap:.4rem' }, h('h3', { text: 'From your vault: ' + S.vault.name }), own.map(p => keptRow(p, 'Not here just now. It needs this vault unlocked and the Send tab open.')),
+      h('p', { class: 'small muted', text: 'These are listed only while the vault is unlocked.' })) : null,
     RELAY ? h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'rl-show', disabled: !!dialing, onclick: () => { if (!F.link) rlShow().then(l => l && adoptLink(l)); } }, 'Show a short code'), h('button', { class: 'btn', id: 'rl-enter', disabled: !!dialing, onclick: () => { if (!F.link) rlEnter().then(l => l && adoptLink(l)); } }, 'Enter a short code')) : null,
     dbx || RELAY ? h('div', { class: 'row small' }, h('span', { class: 'muted', id: 'meet-me', text: 'This device appears as "' + meetName() + '".' }), h('button', { class: 'link', type: 'button', id: 'meet-rename', onclick: rename }, 'Rename')) : null,
     (() => {      // after an accidental drop: say what the automatic reconnect is doing, or why it cannot
       if (!F.dropped || F.link) return null;
-      const viaDbx = dbx && seen.find(d => d.id === F.lastPeer), p = RELAY && Rl.peers.find(x => x.id === F.lastPeer), who = (viaDbx && viaDbx.name) || (p && p.name) || 'the other device';
+      const viaDbx = dbx && seen.find(d => d.id === F.lastPeer), p = allPeers().find(x => x.id === F.lastPeer), who = (viaDbx && viaDbx.name) || (p && p.name) || 'the other device';
       const here = viaDbx ? viaDbx.online : p ? !!Rl.online[p.id] : false, mine = F.lastPeer && ME < F.lastPeer, n = F.dropped.tries || 0;
       const text = !F.lastPeer ? 'Automatic reconnecting is not possible: the other device did not say who it was. Connect again with a code.'
+        : !viaDbx && !p && F.lastVault ? 'To reconnect, unlock the vault that remembers the other device.'
         : !viaDbx && !p ? 'Automatic reconnecting is not possible: this device has not remembered ' + who + ' (that happens after a short-code or Dropbox connection, not a long code). Connect again with a code.'
         : !here ? 'Waiting to reconnect: ' + who + ' is not on its Send tab right now. It will be tried as soon as it is.'
         : dialing ? 'Reconnecting to ' + who + '… (try ' + Math.max(n, 1) + ')'
@@ -1911,6 +1916,24 @@ const RELAY = '__RELAY_URL__'.replace(/\/+$/, '');            // written in when
 const Rl = { peers: [], keys: new Map(), online: {}, busy: false, lastSeen: 0, dialing: null, err: '' };
 const rlSave = () => { try { localStorage.setItem('vn-peers', JSON.stringify(Rl.peers)); } catch (e) {} };
 if (RELAY) { try { Rl.peers = JSON.parse(localStorage.getItem('vn-peers') || '[]').filter(p => p && typeof p.id === 'string' && typeof p.secret === 'string'); } catch (e) {} }
+// Two lists. Rl.peers: devices met in the Send tab, always there. Vs.peers: devices met by syncing the open vault, kept encrypted
+// inside that vault's record on this device, and in memory only while it is unlocked. A device met both ways is in the first only.
+const allPeers = () => (RELAY ? [...Rl.peers, ...Vs.peers.filter(p => !Rl.peers.some(x => x.id === p.id))] : []);
+const peerGone = p => !allPeers().includes(p);         // forgotten, or its vault has been locked since
+async function vsSave() { if (S.session && S.vault) { S.vault.vsPeers = await VN.sealLocal(S.session, 'devices', JSON.stringify(Vs.peers)); await Store.putVault(S.vault); } }
+async function vsLoad() {
+  Vs.peers = []; if (!RELAY || !S.vault.vsPeers) return;
+  try { Vs.peers = JSON.parse(await VN.openLocal(S.session, 'devices', S.vault.vsPeers)).filter(p => p && typeof p.id === 'string' && typeof p.secret === 'string'); } catch (e) {}
+}
+async function forgetPeer(p) {
+  if (!await confirmBox('Forget ' + p.name + '?', 'The two devices will need a code to connect again.', 'Forget', true)) return false;
+  if (Vs.peers.some(x => x.id === p.id)) { Vs.peers = Vs.peers.filter(x => x.id !== p.id); await vsSave(); }
+  Rl.peers = Rl.peers.filter(x => x.id !== p.id); Rl.keys.delete(p.secret); Vs.rows = Vs.rows.filter(x => x.p.id !== p.id); rlSave(); meetPaint(); return true;
+}
+async function rlMany(get, put) {        // the relay takes 40 reads and 12 writes at a time
+  const out = []; for (let i = 0; i * 40 < get.length || i * 12 < put.length; i++) out.push(...(await rlCall({ get: get.slice(i * 40, i * 40 + 40), put: put.slice(i * 12, i * 12 + 12) })).get);
+  return out;
+}
 async function rlCall(body) {
   let r; try { r = await fetch(RELAY + '/api/box', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) }); } catch (e) { throw new Error('The relay could not be reached.'); }
   if (!r.ok) throw new Error(r.status === 429 ? 'The relay is busy. Try again in a minute.' : r.status === 503 ? 'The relay has no storage set up yet.' : 'The relay refused the request (' + r.status + ').');
@@ -1924,7 +1947,7 @@ async function rlKeys(secret) {
     seal: async text => { const iv = VN.rand(12), ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, new TextEncoder().encode(text))), out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12); return VN.b64(out); },
     open: async b => { const u = VN.unb64(b); return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.subarray(0, 12) }, aes, u.subarray(12))); } };
 }
-const rlPeerKeys = async p => { if (!Rl.keys.has(p.id)) Rl.keys.set(p.id, await rlKeys(VN.unb64(p.secret))); return Rl.keys.get(p.id); };
+const rlPeerKeys = async p => { if (!Rl.keys.has(p.secret)) Rl.keys.set(p.secret, await rlKeys(VN.unb64(p.secret))); return Rl.keys.get(p.secret); };
 // a short code is stretched before use, so the few minutes it is valid for are not enough to guess it
 async function rlCodeKeys(words) {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(words), 'PBKDF2', false, ['deriveBits']);
@@ -1998,27 +2021,31 @@ function rlEnter() {
 // once two devices are on a verified link they agree a secret, so next time they can find each other without any code
 function rlGreet(link) {
   if (!RELAY || !link.peer || !link.verified) return;
+  const own = Vs.peers.find(p => p.id === link.peer); if (own && link.peerName && own.name !== link.peerName) { own.name = link.peerName; vsSave().catch(() => {}); }
+  if (link.viaVault) return;             // found through a vault: it stays that vault's device
   const known = Rl.peers.find(p => p.id === link.peer);
   if (known) { if (link.peerName && known.name !== link.peerName) { known.name = link.peerName; rlSave(); } return; }
   if (ME < link.peer) { link.pairing = VN.b64(VN.rand(32)); link.send({ t: 'x-pair', secret: link.pairing }).catch(() => {}); }
 }
 function rlRemember(link, secret) {
-  if (!RELAY || !link.peer || !link.verified || Rl.peers.some(p => p.id === link.peer)) return false;
+  if (!RELAY || !link.peer || !link.verified || link.viaVault || Rl.peers.some(p => p.id === link.peer)) return false;
   Rl.peers.push({ id: link.peer, name: link.peerName || 'Another device', secret, at: Date.now() }); Rl.peers = Rl.peers.slice(-12); rlSave();
+  if (Vs.peers.some(p => p.id === link.peer)) { Vs.peers = Vs.peers.filter(p => p.id !== link.peer); vsSave().catch(() => {}); }      // now met both ways
   toast('This device will remember ' + (link.peerName || 'the other device') + ', so next time no code is needed.'); return true;
 }
 async function rlTick() {
-  if (!RELAY || Rl.busy || S.view !== 'send' || document.hidden || F.link || !Rl.peers.length) return;
+  if (!RELAY || Rl.busy || S.view !== 'send' || document.hidden || F.link || !allPeers().length) return;
   Rl.busy = true;
   try {
-    const rows = []; for (const p of Rl.peers) { const k = await rlPeerKeys(p); rows.push({ p, k, here: await k.box('here|' + p.id), mine: await k.box('here|' + ME), offer: await k.box('offer|' + ME) }); }
+    const rows = []; for (const p of allPeers()) { const k = await rlPeerKeys(p); rows.push({ p, k, here: await k.box('here|' + p.id), mine: await k.box('here|' + ME), offer: await k.box('offer|' + ME) }); }
     const put = Date.now() - Rl.lastSeen > 40000 ? rows.map(x => ({ k: x.mine, v: '1', ttl: 100 })) : [];
-    const got = (await rlCall({ get: rows.flatMap(x => [x.here, x.offer]), put })).get; if (put.length) Rl.lastSeen = Date.now();
-    rows.forEach((x, i) => { Rl.online[x.p.id] = !!got[i * 2]; });
-    for (let i = 0; i < rows.length; i++) if (got[i * 2 + 1] && !F.link && !Rl.dialing && !Meet.dialing) { await rlAnswer(rows[i], got[i * 2 + 1]); break; }
+    const got = await rlMany(rows.flatMap(x => [x.here, x.offer]), put); if (put.length) Rl.lastSeen = Date.now();
+    if (S.session) Vs.here = rows.filter(x => Vs.peers.includes(x.p)).map(x => x.mine);
+    rows.forEach((x, i) => { if (!peerGone(x.p)) Rl.online[x.p.id] = !!got[i * 2]; });
+    for (let i = 0; i < rows.length; i++) if (got[i * 2 + 1] && !peerGone(rows[i].p) && !F.link && !Rl.dialing && !Meet.dialing) { await rlAnswer(rows[i], got[i * 2 + 1]); break; }
     // an accidental drop is redialled by one side, as with Dropbox, unless Dropbox is already doing it
     if (F.dropped && (F.dropped.tries || 0) < 40 && F.lastPeer && !F.link && !Rl.dialing && !Meet.dialing && !(meetReady() && Meet.devices.some(d => d.id === F.lastPeer))) {
-      const p = Rl.peers.find(x => x.id === F.lastPeer); if (p && Rl.online[p.id] && ME < p.id) { F.dropped.tries = (F.dropped.tries || 0) + 1; rlConnect(p, true); }
+      const p = allPeers().find(x => x.id === F.lastPeer); if (p && Rl.online[p.id] && ME < p.id) { F.dropped.tries = (F.dropped.tries || 0) + 1; rlConnect(p, true); }
     }
     Rl.err = '';
   } catch (e) { Rl.err = (e && e.message) || 'The relay could not be reached.'; }
@@ -2031,7 +2058,7 @@ async function rlAnswer(x, sealed) {
     const a = await Peer.answer(await x.k.open(sealed));
     await rlCall({ put: [{ k: await x.k.box('answer|' + x.p.id), v: await x.k.seal(a.code), ttl: 120 }] });
     Promise.race([a.link, sleep(60000).then(() => { a.cancel(); throw new Error(x.p.name + ' asked to connect but the connection did not complete.'); })])
-      .then(link => { link.verified = 'paired'; link.peer = x.p.id; link.peerName = x.p.name; adoptLink(link); }, e => { Rl.why = (e && e.message) || 'The connection did not complete.'; toast(Rl.why); })
+      .then(link => { if (peerGone(x.p)) return link.close(); link.verified = 'paired'; link.viaVault = Vs.peers.includes(x.p); link.peer = x.p.id; link.peerName = x.p.name; adoptLink(link); }, e => { if (peerGone(x.p)) return; Rl.why = (e && e.message) || 'The connection did not complete.'; toast(Rl.why); })
       .finally(() => { Rl.dialing = null; meetPaint(); });
   } catch (e) { Rl.dialing = null; meetPaint(); }
 }
@@ -2041,11 +2068,11 @@ async function rlConnect(p, quiet) {
   try {
     const k = await rlPeerKeys(p), sent = await k.box('offer|' + p.id), back = await k.box('answer|' + ME); o = await Peer.offer();
     await rlCall({ put: [{ k: sent, v: await k.seal(o.code), ttl: 120 }], del: [back] });
-    let ans = null; for (let i = 0; i < 30 && !ans; i++) { await sleep(2000); if (F.link) { o.cancel(); return; } ans = (await rlCall({ get: [back] })).get[0]; }
+    let ans = null; for (let i = 0; i < 30 && !ans; i++) { await sleep(2000); if (F.link || peerGone(p)) { o.cancel(); return; } ans = (await rlCall({ get: [back] })).get[0]; }
     rlCall({ del: [sent, back] }).catch(() => {});
     if (!ans) throw new Error(p.name + ' did not answer. It needs the app open on the Send tab.');
-    const link = await o.accept(await k.open(ans)); o = null; link.verified = 'paired'; link.peer = p.id; link.peerName = p.name; adoptLink(link);
-  } catch (e) { if (o) o.cancel(); Rl.why = (e && e.message) || 'Could not connect.'; if (!quiet) toast(Rl.why); }
+    const link = await o.accept(await k.open(ans)); o = null; if (peerGone(p)) return link.close(); link.verified = 'paired'; link.viaVault = Vs.peers.includes(p); link.peer = p.id; link.peerName = p.name; adoptLink(link);
+  } catch (e) { if (o) o.cancel(); if (peerGone(p)) return; Rl.why = (e && e.message) || 'Could not connect.'; if (!quiet) toast(Rl.why); }
   finally { Rl.dialing = null; meetPaint(); }
 }
 setInterval(rlTick, 6000);
@@ -2055,35 +2082,42 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 // While a vault is open, this device leaves a sealed "this vault is open here, and this is a fingerprint of its state" note for each
 // device it remembers. When two devices see different fingerprints, one calls the other and they sync over a direct link.
 // The labels include the vault, so only a remembered device that has the same vault can find or read them.
-const Vs = { rows: [], busy: false, active: null, link: null, put: '', putAt: 0, tried: new Map(), quietUntil: 0, err: '', last: 0, at: 0, soon: 0 };
+const Vs = { peers: [], here: [], rows: [], busy: false, active: null, link: null, put: '', putAt: 0, tried: new Map(), quietUntil: 0, err: '', last: 0, at: 0, soon: 0 };
 const vsOn = () => !!(RELAY && S.session && S.vault && !(S.vault.settings && S.vault.settings.peerSync === false));
-const vsWho = () => ({ id: ME, name: meetName(), known: id => (Rl.peers.find(p => p.id === id) || {}).secret || '' });
+const vsWho = () => ({ id: ME, name: meetName(), known: id => (allPeers().find(p => p.id === id) || {}).secret || '' });
 const vsLabel = (vid, kind, id) => 'vault|' + vid + '|' + kind + '|' + id;
 async function vsMark() {
   const v = S.vault, state = (await Store.manifest(v.id)).map(m => m.id + ':' + m.mt + ':' + m.dv).sort().join('|') + '#' + (v.meta ? v.meta.mt + ':' + v.meta.dv : '');
   return VN.b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(state)))).slice(0, 22);
 }
 // called after a sync in which the other device proved it holds this vault
-function vsRemember(peer) {
-  if (!RELAY || !peer) return;
-  const old = Rl.peers.find(p => p.id === peer.id);
-  if (old) { old.name = peer.name; if (peer.secret) { old.secret = peer.secret; Rl.keys.delete(peer.id); } }
-  else if (peer.secret) Rl.peers.push({ id: peer.id, name: peer.name, secret: peer.secret, at: Date.now() });
-  Rl.peers = Rl.peers.slice(-12); rlSave();
+async function vsRemember(peer) {
+  if (!RELAY || !peer || !S.session) return;
+  const met = Rl.peers.find(p => p.id === peer.id), old = met || Vs.peers.find(p => p.id === peer.id);
+  if (old) { if (old.name === peer.name && !peer.secret) return; old.name = peer.name; if (peer.secret) old.secret = peer.secret; }
+  else if (peer.secret) Vs.peers = [...Vs.peers, { id: peer.id, name: peer.name, secret: peer.secret, at: Date.now() }].slice(-12);
+  if (met) rlSave(); else await vsSave();
 }
 function vsStop() {        // on lock: end any sync in progress and take this vault's notes down
   clearTimeout(Vs.soon); const keys = Vs.rows.map(r => r.mine).filter(Boolean); if (Vs.link) Vs.link.close();
   if (keys.length && Vs.putAt) rlCall({ del: keys }).catch(() => {});
   Vs.rows = []; Vs.put = ''; Vs.putAt = 0; Vs.tried.clear(); Vs.err = '';
 }
+// on lock: the vault's devices leave memory and the screen. A connection already open is left to finish what it is doing.
+function vsForgetOpen() {
+  const said = $('#toast'); if (said && Vs.peers.some(p => said.textContent.includes(p.name))) said.textContent = '';
+  if (Vs.here.length) rlCall({ del: Vs.here }).catch(() => {});
+  Rl.keys.clear(); for (const p of Vs.peers) if (!Rl.peers.some(x => x.id === p.id)) delete Rl.online[p.id];
+  if (Vs.peers.length) { Rl.why = ''; Rl.lastSeen = 0; } Vs.peers = []; Vs.here = [];
+}
 async function vsTick() {
-  if (!vsOn() || Vs.busy || Vs.active || !Rl.peers.length || Date.now() < Vs.quietUntil) return;
+  if (!vsOn() || Vs.busy || Vs.active || !allPeers().length || Date.now() < Vs.quietUntil) return;
   Vs.busy = true; Vs.at = Date.now(); const session = S.session, vid = S.vault.id;
   try {
     const mark = await vsMark(), rows = [];
-    for (const p of Rl.peers.slice(-12)) { const k = await rlPeerKeys(p); rows.push({ p, k, mine: await k.box(vsLabel(vid, 'open', ME)), theirs: await k.box(vsLabel(vid, 'open', p.id)), offer: await k.box(vsLabel(vid, 'offer', ME)) }); }
+    for (const p of allPeers()) { const k = await rlPeerKeys(p); rows.push({ p, k, mine: await k.box(vsLabel(vid, 'open', ME)), theirs: await k.box(vsLabel(vid, 'open', p.id)), offer: await k.box(vsLabel(vid, 'offer', ME)) }); }
     const put = Vs.put !== mark || Date.now() - Vs.putAt > 40000 ? await Promise.all(rows.map(async r => ({ k: r.mine, v: await r.k.seal(mark), ttl: 100 }))) : [];
-    const got = (await rlCall({ get: rows.flatMap(r => [r.theirs, r.offer]), put })).get;
+    const got = await rlMany(rows.flatMap(r => [r.theirs, r.offer]), put);
     if (S.session !== session) return;
     if (put.length) { Vs.put = mark; Vs.putAt = Date.now(); }
     let call = null, offer = null;
@@ -2127,7 +2161,7 @@ async function vsRun(r, sealed, loud) {
     gone(); S.syncing = true; let st;
     try { st = await Peer.exchange(ctx(), link, null, vsWho(), 30000); } finally { S.syncing = false; }
     gone(); if (!st.peer || st.peer.id !== r.p.id) throw new Error('The device that answered is not the one expected.');
-    vsRemember(st.peer); if (st.pulled || st.conflicts || st.metaChanged) await afterPull(st);
+    await vsRemember(st.peer); if (st.pulled || st.conflicts || st.metaChanged) await afterPull(st);
     Vs.last = Date.now(); S.unsynced = true; queueSync(1000);
     Vs.tried.set(r.p.id, { ok: true, pair: (await vsMark()) + (r.mark || '') });
     if (st.pulled || st.pushed || loud) toast('Synced with ' + st.peer.name + ': ' + st.pulled + ' in, ' + st.pushed + ' out.' + (st.conflicts ? ' ' + st.conflicts + ' note(s) changed on both; the earlier versions are in History.' : ''));
@@ -2140,13 +2174,14 @@ async function vsRun(r, sealed, loud) {
 }
 function vsPanel() {
   const box = h('div', { class: 'stack', id: 'vs-list', style: 'gap:.4rem' }); if (!RELAY) { box.hidden = true; return box; }
-  if (!Rl.peers.length) { box.append(h('p', { class: 'small muted', id: 'vs-none', text: 'Once two devices have connected, they remember each other. After that they sync by themselves whenever both have this vault unlocked, with no code.' })); return box; }
+  if (!allPeers().length) { box.append(h('p', { class: 'small muted', id: 'vs-none', text: 'Once two devices have connected, they remember each other. After that they sync by themselves whenever both have this vault unlocked, with no code.' })); return box; }
   if (!vsOn()) { box.append(h('p', { class: 'small muted', id: 'vs-off', text: 'Syncing by itself with your remembered devices is switched off for this vault on this device.' })); return box; }
-  for (const p of Rl.peers) {
+  for (const p of allPeers()) {
     const r = Vs.rows.find(x => x.p.id === p.id), t = Vs.tried.get(p.id), busyNow = Vs.active === p.id;
     const text = busyNow ? 'Syncing…' : r && r.same ? 'In step' : r && r.mark ? (t && !t.ok ? 'Last try: ' + t.why : 'Here now, about to sync') : 'Does not have this vault unlocked right now';
     box.append(h('div', { class: 'row', style: 'justify-content:space-between', 'data-vs': p.id }, h('div', {}, h('strong', { text: p.name }), h('div', { class: 'small ' + (r && r.same ? 'good' : 'muted'), text })),
-      h('button', { class: 'btn small', type: 'button', disabled: !(r && r.mark) || !!Vs.active, onclick: () => vsRun(r, null, true) }, 'Sync now')));
+      h('div', { class: 'row' }, h('a', { class: 'small', href: '#', 'data-vsforget': p.id, onclick: async e => { e.preventDefault(); await forgetPeer(p); if (S.session) openSettings(); } }, 'Forget'),
+        h('button', { class: 'btn small', type: 'button', disabled: !(r && r.mark) || !!Vs.active, onclick: () => vsRun(r, null, true) }, 'Sync now'))));
   }
   if (Vs.last) box.append(h('p', { class: 'small muted', text: 'Last direct sync ' + fmtDate(Vs.last) + '.' }));
   if (Vs.err) box.append(h('p', { class: 'small bad', text: Vs.err }));
@@ -2155,7 +2190,7 @@ function vsPanel() {
 const vsPaint = () => { const el = $('#vs-list'); if (el) el.replaceWith(vsPanel()); };
 // every 5 seconds while another device has this vault open, every 10 otherwise, and soon after anything is saved
 setInterval(() => { if (Date.now() - Vs.at > 9000 || Vs.rows.some(r => r.mark)) vsTick(); }, 5000);
-function vsSoon() { if (!vsOn() || !Rl.peers.length) return; clearTimeout(Vs.soon); Vs.soon = setTimeout(vsTick, 1500); }
+function vsSoon() { if (!vsOn() || !allPeers().length) return; clearTimeout(Vs.soon); Vs.soon = setTimeout(vsTick, 1500); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.session) setTimeout(vsTick, 500); });
 
 // ---- direct transfer between two paired devices ----
@@ -2173,7 +2208,7 @@ async function keepAwake(on) {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && F.link) keepAwake(true); });
 function adoptLink(link) {
   if (F.link) { link.close(); return; }
-  F.byed = false; F.lastPeer = link.peer || null; Rl.why = '';
+  F.byed = false; F.lastPeer = link.peer || null; F.lastVault = !!link.viaVault; Rl.why = '';
   F.link = link; keepAwake(true); resumeSoon(link); F.offer = null; F.inc = null; F.chain = Promise.resolve(); F.dropped = null;
   link.listen(m => { F.chain = F.chain.then(() => onFilesMsg(m)).catch(failIncoming); });
   link.onclose(gone => {
@@ -2193,7 +2228,14 @@ function adoptLink(link) {
 }
 // tell the other side this is deliberate, so it does not treat it as a fault or try to reconnect
 function disconnectFiles() { const l = F.link; if (!l) return; l.send({ t: 'x-bye' }).catch(() => {}); setTimeout(() => l.close(), 250); }
+// A write can fail a moment before the link reports that it has gone. Wait for that report, so a lost connection is not taken for
+// a failed transfer: `job.lost` is then true for an accident and false for a deliberate disconnect.
+async function whyEnded(job, link) {
+  for (let i = 0; i < 100 && job.lost === undefined && !link.open && F.link === link; i++) await sleep(50);
+  if (job.lost === undefined && !link.open) job.lost = !F.byed;
+}
 async function failIncoming(e) {
+  const cur = F.inc, on = F.link; if (cur && cur.lost === undefined && on && !on.open) { await whyEnded(cur, on); if (F.inc !== cur) return; }
   const inc = F.inc; F.inc = null;
   if (inc && inc.lost) {        // lost connection, not a fault in the files: keep the place so the sender can carry on
     F.resumeIn = { id: inc.id, sink: inc.sink, names: inc.names, peer: F.lastPeer || null, first: true, at: Date.now() };
@@ -2323,6 +2365,7 @@ async function sendPicked(auto) {
     const all = re ? re.total : count;
     F.result = { at: 'send', text: 'Sent ' + all + ' file' + (all > 1 ? 's' : '') + (sealed ? ', encrypted,' : '') + ' and the other device confirmed ' + (sealed ? 'it' : 'each one') + ' arrived intact.' + (re ? ' The connection dropped part-way and the transfer carried on after reconnecting.' : '') }; F.picked = []; F.retry = null;
   } catch (e) {
+    await whyEnded(out, link);
     if (link.open) link.send({ t: 'x-fail', id: out.id, why: (e && e.message) || 'failed' }).catch(() => {});
     if (out.lost) {          // the connection went, nobody cancelled: keep what is left and carry on when it is back
       const done = sealed ? 0 : out.got, allCount = re ? re.total : count, before = re ? re.done : 0;
@@ -2854,12 +2897,12 @@ async function runPeer(link, hello) {
   const session = S.session;
   toast('Connected. Comparing the two copies…');
   try {
-    const st = await Peer.exchange(ctx(), link, hello, vsWho()); if (st.peer) { link.verified = 'vault'; vsRemember(st.peer); setTimeout(vsTick, 3000); }
+    const st = await Peer.exchange(ctx(), link, hello, vsWho()); if (st.peer) { link.verified = 'vault'; await vsRemember(st.peer); setTimeout(vsTick, 3000); }
     if (S.session === session) { if (st.pulled || st.conflicts || st.metaChanged) await afterPull(st); S.unsynced = true; queueSync(1000); }
     await modal('The two devices are in step', close => h('div', { class: 'stack' },
       checkLine(link, 'peer-check'),
       h('p', { id: 'peer-result', text: st.pulled + ' item(s) received and ' + st.pushed + ' sent.' + (st.conflicts ? ' ' + st.conflicts + ' note(s) had been changed on both devices; the earlier versions are in History.' : '') + (st.rejected ? ' ' + st.rejected + ' item(s) failed their integrity check and were ignored.' : '') }),
-      RELAY && st.peer && vsOn() ? h('p', { class: 'small muted', id: 'peer-remembered', text: 'This device now remembers ' + st.peer.name + '. From now on they sync by themselves whenever both have this vault unlocked.' }) : null,
+      RELAY && st.peer && vsOn() ? h('p', { class: 'small muted', id: 'peer-remembered', text: 'This vault now remembers ' + st.peer.name + '. From now on they sync by themselves whenever both have it unlocked, and it is listed in the Send tab while this vault is open.' }) : null,
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', id: 'peer-done', onclick: () => close() }, 'Done'))));
   } catch (e) { toast((e && e.message) || 'The sync did not finish.'); }
   finally { link.close(); }

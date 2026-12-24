@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.27.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.28.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -89,6 +89,8 @@ Dropbox sees file sizes, counts, change times and the vault's name and hint. It 
 
 **Vault sync between remembered devices.** While a vault is unlocked and this is not switched off (`settings.peerSync`), the app checks the relay every 10 seconds (every 5 while another device has the vault open, and 1.5 seconds after a save), using the pairing secret shared with each remembered device. Labels include the vault id (`vault|<vault id>|open|<device id>`, and `offer` and `answer` likewise), so they are unguessable to the relay and useless to a paired device without that vault. The `open` note holds a sealed fingerprint: SHA-256 over every item's id and stamp plus the vault's own stamp. It lasts 100 seconds, is refreshed every 40 seconds or on any change, and is deleted on lock. If two fingerprints differ, the device with the lower id calls the other, they run the ordinary exchange over a new direct link, and the link closes. A pair of states already synced is not tried again, and failures back off from 30 seconds to 5 minutes.
 
+**Two lists of remembered devices.** Devices met in the Send tab are in `localStorage` (`vn-peers`). Devices met through vault sync are in the vault's local record as `vsPeers`, a list of id, name and secret encrypted under `wrapKey`; it is not synced or exported. They are decrypted at unlock, offered in both places, and dropped from memory at lock, when this device's presence notes for them are also deleted. A Send link made through such a device is marked `viaVault`, so it does not add the device to the always-visible list. Pairing the two in Send by short code does, and removes the vault's copy. The other device's random id remains visible in the vault's change stamps and sync bookkeeping, as it always has; its name and secret do not.
+
 **Proof on direct vault sync.** Each side's hello carries a random nonce and an HMAC, under the vault's signing key, over the vault id, device id, nonce and the connection's own fingerprint value. A wrong proof ends the sync before any item is requested. If the two sides do not already share the same pairing secret, both derive a new one from the vault's key, the nonces and the connection.
 
 **Importing a package into an existing vault.** The package's items are stored under a separate `pending:<vaultId>` key and applied at the next unlock through the same merge as sync: each stamped entry must carry a valid signature; entries from packages older than change stamps are accepted only if absent locally and they decrypt under the vault key.
@@ -140,7 +142,7 @@ A content security policy is written into the page at build time: `default-src '
 
 ## Storage layout (IndexedDB version 2)
 
-- `vaults`: `{id, name, hint, created, header, sk, meta{mt, dv, sig}, fmt, bio{…}, sync{dropbox{appKey, tok, rev, last, err}, base{…}}, dropboxKey, autoBackup{dir, file, last, day, err, need}, settings{autoLock, lastExport}}`
+- `vaults`: `{id, name, hint, created, header, sk, meta{mt, dv, sig}, fmt, bio{…}, sync{dropbox{appKey, tok, rev, last, err}, base{…}}, dropboxKey, vsPeers, autoBackup{dir, file, last, day, err, need}, settings{autoLock, lastExport}}`
 - `items`: `{id, vaultId, type: note|ver|blob|tomb, ref, wk, iv, ct, mt, dv, sig}`; index `sync` on `[vaultId, mt, dv, type]` lists stamps without loading contents.
 
 Browser limits: Chrome and Safari allow a site up to about 60% of the disk; Firefox about 10%. The practical ceiling is that packages are assembled in memory, so a vault used on a phone should stay within a couple of hundred megabytes. Attachments are capped at 50 MB each.
