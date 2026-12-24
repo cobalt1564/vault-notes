@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-EpVoXKwGEY3n5bU2TzvUrB/+P6ITDdRr05p/E1HjgpE=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-lsp74GeMrrFqxIAbVLIgzaFBkNkWoALDKFJ5yXHU6CY=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-EpVoXKwGEY3n5bU2TzvUrB/+P6ITDdRr05p/E1HjgpE=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-0/XzQNXfBlwWThBdrDUqq0lWMBUV9WNw14jtNfogSQg=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -152,6 +152,31 @@ details>.stack{margin-top:.7rem}
 .flist .n{overflow-wrap:anywhere}
 .flist .z{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 progress{width:100%;height:.6rem;accent-color:var(--accent)}
+
+/* phones */
+.stack,.card,.modal,.screen,.ebody,label{grid-template-columns:minmax(0,1fr)}      /* a long button must wrap, not widen its box */
+html{touch-action:manipulation}
+@supports (height:100dvh){html,body{height:100dvh}}
+@media (max-width:520px){
+  .btn{white-space:normal;text-align:center}
+  .modal{padding:.9rem;max-height:94%}
+  .backdrop{padding:.6rem}
+  .top{gap:.4rem;padding:.45rem .6rem}
+  .top .vname{flex:1 1 0;min-width:3rem;max-width:none;order:0}
+  .top .btn{order:1;padding:.45rem .7rem;font-size:.95rem}
+  .top input[type=search]{order:2;flex:1 1 55%}
+  .top #new-note{order:2}
+  .ebar .status{order:9;flex-basis:100%;margin:0}
+  .ebar{gap:.35rem}
+  .ebody{padding:.75rem}
+  .screen{padding:1rem .75rem 3rem}
+}
+@media (pointer:coarse){
+  input:not(#ed-title):not([type=checkbox]):not([type=radio]),select,textarea{font-size:16px!important}      /* smaller text makes an iPhone zoom in when a box is tapped */
+  .btn.small{min-height:2.5rem;padding:.45rem .75rem}
+  .link{padding:.35rem 0}
+  a.small{display:inline-block;padding:.35rem .2rem}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -1624,7 +1649,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.28.2';
+const APP_VERSION = '0.29.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1765,7 +1790,7 @@ const Bio = {
   },
   explain(e) {
     const n = e && e.name;
-    if (n === 'NotAllowedError') return new Error('The biometric check was cancelled, timed out, or is blocked on this page.');
+    if (n === 'NotAllowedError') return new Error('The biometric check was cancelled, timed out, or was refused. If your password manager said the passkey could not be used, lock it, unlock it again and retry.');
     if (n === 'SecurityError') return new Error('Biometric unlock needs the app to be opened from its own https address.');
     if (n === 'InvalidStateError' || n === 'NotSupportedError') return new Error('This device could not create a passkey for the vault.');
     return e instanceof Error ? e : new Error('The biometric check failed.');

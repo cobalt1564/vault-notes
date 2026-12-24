@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.28.2** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.29.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -149,7 +149,7 @@ Browser limits: Chrome and Safari allow a site up to about 60% of the disk; Fire
 
 ## Tests
 
-Nineteen suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; vault sync by short code and between remembered devices, including a device that lacks the key; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; devices finding each other and connecting through a simulated Dropbox; the relay service against a stand-in store; short codes and remembered devices through the relay in real browsers; the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
+Twenty suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; vault sync by short code and between remembered devices, including a device that lacks the key; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; devices finding each other and connecting through a simulated Dropbox; the relay service against a stand-in store; short codes and remembered devices through the relay in real browsers; the main screens at phone size (nothing clipped or wider than the screen, no text box under 16px); the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
 
 ## Not built yet
 

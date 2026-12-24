@@ -4,7 +4,14 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.28.2, with the relay switched on.
+**Release status:** the live web app is at 0.29.0, with the relay switched on.
+
+## 0.29.0 (24 Dec 2026) Phone layout
+- **Fixed:** on a phone, Settings and other pop-ups were cut off down the right-hand side: long buttons, text and the Done button ran past the edge. Long buttons now wrap.
+- **Fixed:** tapping some text boxes (pairing codes, short codes, search) made an iPhone zoom in, because their text was under 16px.
+- The top bar in a vault is tidier on a phone: name and buttons on one line, search and New note on the next. A note's buttons fit on one line.
+- When a passkey is refused, the app now suggests locking and unlocking the password manager. That cleared "This passkey could not be used to sign in" from 1Password in Edge on iPhone.
+- Small buttons and links are bigger targets on touch screens, and the page fits the visible screen when the browser's toolbars show.
 
 ## 0.28.2 (24 Dec 2026)
 - The vault's Settings > Sync now shows the name this device goes by, with a Rename button (it was only in the Send tab).
