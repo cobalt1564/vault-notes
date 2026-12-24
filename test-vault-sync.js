@@ -94,6 +94,9 @@ const RELAY = 'https://relay.example.test';
   await B.page.click('#vs-list [data-vs] button'); await B.until(() => /Synced with Office PC: 0 in, 0 out/.test(document.querySelector('#toast').textContent), null, 'Sync now did nothing'); step('Sync now works with one tap');
   await B.page.click('#set-peerauto'); await B.page.waitForSelector('#vs-off'); await sleep(1000); await A.until(() => Vs.rows.length && !Vs.rows.some(r => r.mark), null, 'still sees a device that switched it off');
   await B.page.click('#set-peerauto'); await B.page.waitForSelector('[data-vs]'); await B.inStep(); step('it can be switched off and on for a vault');
+  // this device's name can be changed from here, and the other device shows the new one
+  await B.page.click('#vs-rename'); await B.page.fill('#meet-name', 'Hall tablet'); await B.page.click('#meet-name-ok'); await B.page.waitForFunction(() => /Hall tablet/.test((document.querySelector('#vs-me') || {}).textContent || '')); B.name = 'Hall tablet';
+  await A.until(() => allPeers().some(p => p.name === 'Hall tablet'), null, 'the new name did not reach the other device'); await A.inStep(); await B.inStep(); step('a device can be renamed from the vault settings, and the others pick it up');
   await B.page.keyboard.press('Escape');
 
   // a device with a different vault open is turned away, and is not remembered

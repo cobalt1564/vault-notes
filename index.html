@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-EpVoXKwGEY3n5bU2TzvUrB/+P6ITDdRr05p/E1HjgpE=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-du/QuttqshsjRDA5h4UmiR5JEKwpKbZIC5cSfjn6ybM=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-EpVoXKwGEY3n5bU2TzvUrB/+P6ITDdRr05p/E1HjgpE=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-lsp74GeMrrFqxIAbVLIgzaFBkNkWoALDKFJ5yXHU6CY=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -1624,7 +1624,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.28.1';
+const APP_VERSION = '0.28.2';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -3318,11 +3318,13 @@ async function meetConnect(dev, quiet) {
   } catch (e) { if (o) o.cancel(); if (!quiet) toast((e && e.message) || 'Could not connect.'); }
   finally { Meet.dialing = null; meetPaint(); }
 }
-function meetPanel() {
-  const rename = () => modal('Name of this device', close => { const i = h('input', { id: 'meet-name', value: meetName(), maxlength: 30 });
-    const f = h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); const n = i.value.trim(); if (!n) return toast('Enter a name.'); try { localStorage.setItem('vn-device-name', n); } catch (x) {} Meet.lastSeen = 0; if (F.link) F.link.send({ t: 'x-hello', proto: 1, id: ME, name: n }).catch(() => {}); close(); meetPaint(); meetTick(); } },
+function renameDevice() {
+  return modal('Name of this device', close => { const i = h('input', { id: 'meet-name', value: meetName(), maxlength: 30 });
+    const f = h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); const n = i.value.trim(); if (!n) return toast('Enter a name.'); try { localStorage.setItem('vn-device-name', n); } catch (x) {} Meet.lastSeen = 0; if (F.link) F.link.send({ t: 'x-hello', proto: 1, id: ME, name: n }).catch(() => {}); close(); meetPaint(); meetTick(); Vs.putAt = 0; setTimeout(vsTick, 300); } },
       h('label', {}, 'How this device appears to your others', i), h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), h('button', { class: 'btn primary', type: 'submit', id: 'meet-name-ok' }, 'Save')));
     return f; });
+}
+function meetPanel() {
   const dbx = meetReady(), seen = dbx ? Meet.devices : [], kept = allPeers().filter(p => !seen.some(d => d.id === p.id)), dialing = Meet.dialing || Rl.dialing;
   const row = (id, name, online, when, go, forget) => h('div', { class: 'row', style: 'justify-content:space-between' },
     h('div', {}, h('strong', { text: name }), h('div', { class: 'small ' + (online ? 'good' : 'muted'), text: online ? 'Here now' : when })),
@@ -3339,7 +3341,7 @@ function meetPanel() {
     own.length ? h('div', { class: 'stack', id: 'meet-vault', style: 'gap:.4rem' }, h('h3', { text: 'From your vault: ' + S.vault.name }), own.map(p => keptRow(p, 'Not here just now. It needs this vault unlocked and the Send tab open.')),
       h('p', { class: 'small muted', text: 'These are listed only while the vault is unlocked.' })) : null,
     RELAY ? h('div', { class: 'row' }, h('button', { class: 'btn primary', id: 'rl-show', disabled: !!dialing, onclick: () => { if (!F.link) rlShow().then(l => l && adoptLink(l)); } }, 'Show a short code'), h('button', { class: 'btn', id: 'rl-enter', disabled: !!dialing, onclick: () => { if (!F.link) rlEnter().then(l => l && adoptLink(l)); } }, 'Enter a short code')) : null,
-    dbx || RELAY ? h('div', { class: 'row small' }, h('span', { class: 'muted', id: 'meet-me', text: 'This device appears as "' + meetName() + '".' }), h('button', { class: 'link', type: 'button', id: 'meet-rename', onclick: rename }, 'Rename')) : null,
+    dbx || RELAY ? h('div', { class: 'row small' }, h('span', { class: 'muted', id: 'meet-me', text: 'This device appears as "' + meetName() + '".' }), h('button', { class: 'link', type: 'button', id: 'meet-rename', onclick: renameDevice }, 'Rename')) : null,
     (() => {      // after an accidental drop: say what the automatic reconnect is doing, or why it cannot
       if (!F.dropped || F.link) return null;
       const viaDbx = dbx && seen.find(d => d.id === F.lastPeer), p = allPeers().find(x => x.id === F.lastPeer), who = (viaDbx && viaDbx.name) || (p && p.name) || 'the other device';
@@ -3568,13 +3570,13 @@ async function vsTick() {
   try {
     const mark = await vsMark(), rows = [];
     for (const p of allPeers()) { const k = await rlPeerKeys(p); rows.push({ p, k, mine: await k.box(vsLabel(vid, 'open', ME)), theirs: await k.box(vsLabel(vid, 'open', p.id)), offer: await k.box(vsLabel(vid, 'offer', ME)) }); }
-    const put = Vs.put !== mark || Date.now() - Vs.putAt > 40000 ? await Promise.all(rows.map(async r => ({ k: r.mine, v: await r.k.seal(mark), ttl: 100 }))) : [];
+    const put = Vs.put !== mark + meetName() || Date.now() - Vs.putAt > 40000 ? await Promise.all(rows.map(async r => ({ k: r.mine, v: await r.k.seal(mark + '\n' + meetName()), ttl: 100 }))) : [];
     const got = await rlMany(rows.flatMap(r => [r.theirs, r.offer]), put);
     if (S.session !== session) return;
-    if (put.length) { Vs.put = mark; Vs.putAt = Date.now(); }
+    if (put.length) { Vs.put = mark + meetName(); Vs.putAt = Date.now(); }
     let call = null, offer = null;
     for (let i = 0; i < rows.length; i++) {
-      const r = rows[i]; r.mark = null; if (got[i * 2]) { try { r.mark = await r.k.open(got[i * 2]); } catch (e) {} }
+      const r = rows[i]; r.mark = null; if (got[i * 2]) { try { const [m, ...n] = (await r.k.open(got[i * 2])).split('\n'); r.mark = m; const name = n.join(' ').replace(/[\x00-\x1f]/g, '').trim().slice(0, 40); if (name && name !== r.p.name) { r.p.name = name; if (Rl.peers.includes(r.p)) rlSave(); else await vsSave(); } } catch (e) {} }
       r.same = r.mark === mark;
       if (got[i * 2 + 1] && !offer) offer = { r, sealed: got[i * 2 + 1] };
       const t = Vs.tried.get(r.p.id);
@@ -3626,6 +3628,7 @@ async function vsRun(r, sealed, loud) {
 }
 function vsPanel() {
   const box = h('div', { class: 'stack', id: 'vs-list', style: 'gap:.4rem' }); if (!RELAY) { box.hidden = true; return box; }
+  box.append(h('div', { class: 'row small' }, h('span', { class: 'muted', id: 'vs-me', text: 'This device appears to your others as "' + meetName() + '".' }), h('button', { class: 'link', type: 'button', id: 'vs-rename', onclick: () => renameDevice().then(() => { if (S.session) openSettings(); }) }, 'Rename')));
   if (!allPeers().length) { box.append(h('p', { class: 'small muted', id: 'vs-none', text: 'Once two devices have connected, they remember each other. After that they sync by themselves whenever both have this vault unlocked, with no code.' })); return box; }
   if (!vsOn()) { box.append(h('p', { class: 'small muted', id: 'vs-off', text: 'Syncing by itself with your remembered devices is switched off for this vault on this device.' })); return box; }
   for (const p of allPeers()) {

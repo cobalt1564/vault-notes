@@ -4,7 +4,11 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.28.1, with the relay switched on.
+**Release status:** the live web app is at 0.28.2, with the relay switched on.
+
+## 0.28.2 (24 Dec 2026)
+- The vault's Settings > Sync now shows the name this device goes by, with a Rename button (it was only in the Send tab).
+- A new name reaches your other devices within a few seconds while they have the vault unlocked, without waiting for the next change to sync.
 
 ## 0.28.1 (24 Dec 2026)
 - **Fixed:** on a device set up with "Use a passkey I already have", unlocking could be refused by the password manager ("This passkey could not be used to sign in", seen with 1Password in Edge). Unlocking now asks for a reused passkey the same way setup did, which the password manager accepted.
