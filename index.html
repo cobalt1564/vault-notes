@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-EpVoXKwGEY3n5bU2TzvUrB/+P6ITDdRr05p/E1HjgpE=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-0/XzQNXfBlwWThBdrDUqq0lWMBUV9WNw14jtNfogSQg=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-EpVoXKwGEY3n5bU2TzvUrB/+P6ITDdRr05p/E1HjgpE=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-GT8NnYxuomsER4uOSAgWUcBJWWqqQBVfjFIg5KmJri8=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -118,6 +118,8 @@ details>.stack{margin-top:.7rem}
 .modal{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:1.1rem;width:min(34rem,100%);max-height:90%;overflow:auto;display:grid;gap:.9rem}
 .modal img{max-width:100%;border-radius:8px}
 .modal pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--sunk);padding:.7rem;border-radius:8px;margin:0;font:inherit;max-height:40vh;overflow:auto}
+.modal ins{background:color-mix(in srgb,var(--good) 22%,transparent);color:var(--good);text-decoration:none;border-radius:3px;font-weight:600}
+.modal del{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad);text-decoration:line-through;border-radius:3px}
 .vlist{display:grid;gap:.3rem;max-height:30vh;overflow:auto}
 .vlist button[aria-current=true]{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
 .vlist button{text-align:left;white-space:normal}
@@ -1649,7 +1651,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.29.0';
+const APP_VERSION = '0.30.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -2496,20 +2498,62 @@ function renderEditor() {
     h('details', { open: n.atts.length > 0 }, h('summary', { id: 'sum-atts', text: 'Files and photos (' + n.atts.length + ')' }), renderAtts(n)),
     h('p', { class: 'small muted', text: 'Created ' + fmtDate(n.created) + (E.isNew ? '' : ' · last changed ' + fmtDate(n.updated)) })));
 }
+// ---------- comparing a saved version with the note as it is now ----------
+// Returns [[kind, text]...] where kind is '=' (in both), '-' (only in the old text) or '+' (only in the new).
+function diffSeq(a, b) {
+  let s = 0; while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  let ea = a.length, eb = b.length; while (ea > s && eb > s && a[ea - 1] === b[eb - 1]) { ea--; eb--; }
+  const x = a.slice(s, ea), y = b.slice(s, eb), n = x.length, m = y.length, W = m + 1, t = new Uint32Array((n + 1) * W);
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) t[i * W + j] = x[i] === y[j] ? t[(i + 1) * W + j + 1] + 1 : Math.max(t[(i + 1) * W + j], t[i * W + j + 1]);
+  const out = a.slice(0, s).map(v => ['=', v]); let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && x[i] === y[j]) { out.push(['=', x[i]]); i++; j++; }
+    else if (j < m && (i === n || t[i * W + j + 1] > t[(i + 1) * W + j])) out.push(['+', y[j++]]);
+    else out.push(['-', x[i++]]);
+  }
+  return out.concat(a.slice(ea).map(v => ['=', v]));
+}
+function diffText(oldT, newT) {
+  const words = t => t.split(/(\s+)/).filter(Boolean), a = words(oldT), b = words(newT);
+  const byWord = a.length * b.length <= 4e6, seq = byWord ? diffSeq(a, b) : diffSeq(oldT.split('\n'), newT.split('\n')).map(([k, v]) => [k, v + '\n']);
+  const out = []; for (const [k, v] of seq) { const last = out[out.length - 1]; if (last && last[0] === k) last[1] += v; else out.push([k, v]); }
+  return out;
+}
+// what differs between an old version and the note now, apart from its text
+function diffOther(o, n) {
+  const out = [], says = (what, was, is) => { if (was !== is) out.push(what + ': was ' + (was ? '"' + was + '"' : 'empty') + ', now ' + (is ? '"' + is + '"' : 'empty')); };
+  says('Title', o.title || '', n.title || ''); says('Folder', o.folder || '', n.folder || ''); says('Tags', (o.tags || []).join(', '), (n.tags || []).join(', '));
+  const label = f => f.label || (f.kind === 'totp' ? 'Two-factor code' : 'Unnamed field'), of = o.fields || [], nf = n.fields || [];
+  for (const f of nf) { const was = of.find(x => label(x) === label(f)); if (!was) out.push('Sensitive field added since: ' + label(f)); else if (was.value !== f.value) out.push('Sensitive field changed since: ' + label(f) + ' (values are not shown here)'); }
+  for (const f of of) if (!nf.some(x => label(x) === label(f))) out.push('Sensitive field removed since: ' + label(f));
+  const oa = o.atts || [], na = n.atts || [];
+  for (const f of na) if (!oa.some(x => x.id === f.id)) out.push('File added since: ' + f.name);
+  for (const f of oa) if (!na.some(x => x.id === f.id)) out.push('File removed since: ' + f.name);
+  return out;
+}
+
 async function openHistory(n) {
   await saveCurrent();
   const vers = await loadVersions(n.id);
   const picked = await modal('History of "' + (n.title || 'Untitled') + '"', close => {
     if (!vers.length) return h('div', { class: 'stack' }, h('p', { class: 'muted', text: 'No earlier versions yet. The app keeps the previous version each time you come back and change a note, up to ' + MAX_VERSIONS + ' versions.' }), h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close')));
-    let sel = vers[0];
-    const pre = h('pre'), list = h('div', { class: 'vlist' });
+    let sel = vers[0], cmp = false; const now = JSON.parse(E.savedJSON);
+    const pre = h('pre', { id: 'hist-text' }), list = h('div', { class: 'vlist' }), other = h('div', { class: 'stack small', id: 'hist-other', style: 'gap:.25rem' });
+    const tabs = h('div', { class: 'row' }), key = h('p', { class: 'small muted', id: 'hist-key' });
     const restore = h('button', { class: 'btn primary', id: 'hist-restore', onclick: () => close(sel) }, 'Restore this version');
     const show = () => {
-      pre.textContent = (sel.note.title || 'Untitled') + '\n\n' + (sel.note.body || '(no text)') + (sel.note.fields.length ? '\n\n' + sel.note.fields.length + ' sensitive field(s)' : '') + (sel.note.atts.length ? '\n' + sel.note.atts.length + ' file(s): ' + sel.note.atts.map(a => a.name).join(', ') : '');
+      tabs.replaceChildren(h('button', { class: 'btn small' + (cmp ? '' : ' primary'), type: 'button', id: 'hist-view', onclick: () => { cmp = false; show(); } }, 'This version'), h('button', { class: 'btn small' + (cmp ? ' primary' : ''), type: 'button', id: 'hist-cmp', onclick: () => { cmp = true; show(); } }, 'Changes since then'));
+      key.hidden = other.hidden = !cmp;
+      if (cmp) {
+        const parts = diffText(sel.note.body || '', now.body || ''), changed = parts.some(p => p[0] !== '='), rest = diffOther(sel.note, now);
+        pre.replaceChildren(...(changed ? parts.map(([k, v]) => (k === '=' ? document.createTextNode(v) : h(k === '+' ? 'ins' : 'del', { text: v }))) : [h('span', { class: 'muted', text: (now.body ? now.body + '\n\n' : '') + '(The text is the same as it is now.)' })]));
+        key.replaceChildren(h('ins', { text: 'Green' }), ' was added after this version. ', h('del', { text: 'Red' }), ' was in this version and has since been removed.');
+        other.replaceChildren(...(rest.length ? rest.map(t => h('div', { text: t })) : [h('div', { class: 'muted', text: changed ? 'Nothing else differs.' : 'Nothing differs from the note as it is now.' })]));
+      } else pre.textContent = (sel.note.title || 'Untitled') + '\n\n' + (sel.note.body || '(no text)') + (sel.note.fields.length ? '\n\n' + sel.note.fields.length + ' sensitive field(s)' : '') + (sel.note.atts.length ? '\n' + sel.note.atts.length + ' file(s): ' + sel.note.atts.map(a => a.name).join(', ') : '');
       list.replaceChildren(...vers.map(v => h('button', { class: 'btn small', 'aria-current': String(v === sel), onclick: () => { sel = v; show(); } }, (v.conflict ? 'Changed on another device, kept from ' : 'Saved state replaced on ') + fmtDate(v.at))));
     };
     show();
-    return h('div', { class: 'stack' }, list, pre, h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close'), restore));
+    return h('div', { class: 'stack' }, list, tabs, key, pre, other, h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Close'), restore));
   });
   if (!picked) return;
   await snapshot(n.id, JSON.parse(E.savedJSON)); S.lastSnap.set(n.id, Date.now());

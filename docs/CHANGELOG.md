@@ -4,7 +4,12 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.29.0, with the relay switched on.
+**Release status:** the live web app is at 0.30.0, with the relay switched on.
+
+## 0.30.0 (25 Dec 2026) Compare a version with the note now
+- History has a "Changes since then" view. It shows the note's text with what was added after that version in green and what has been removed since in red, word by word.
+- Below the text it lists other differences: title, folder, tags, sensitive fields added, removed or changed (by name only, never their values) and files added or removed.
+- "This version" still shows the old version in full, and Restore works as before.
 
 ## 0.29.0 (24 Dec 2026) Phone layout
 - **Fixed:** on a phone, Settings and other pop-ups were cut off down the right-hand side: long buttons, text and the Done button ran past the edge. Long buttons now wrap.

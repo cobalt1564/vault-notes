@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.29.0'));
+  assert((await page.textContent('body')).includes('v0.30.0'));
   await shot('1-picker-empty');
 
   // create: a weak password, and a hint containing the password, are pointed out before going ahead
@@ -77,6 +77,13 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
   await page.fill('#ed-title', 'Changed title'); await saved();
   await page.click('#ed-history'); await page.waitForSelector('#hist-restore');
   assert((await page.textContent('.modal pre')).includes('ZEBRAQUARTZ'));
+  // compare that version with the note as it is now
+  await page.click('.modal >> text=Close'); await page.fill('#ed-body', (await page.inputValue('#ed-body')) + ' plus NEWWORDS'); await page.fill('#ed-folder', 'Compare/Me'); await saved();
+  await page.click('#ed-history'); await page.waitForSelector('#hist-restore'); await page.click('#hist-cmp');
+  const added = await page.$$eval('#hist-text ins', e => e.map(x => x.textContent.trim())), gone = await page.$$eval('#hist-text del', e => e.map(x => x.textContent.trim())); assert(added.includes('plus NEWWORDS'), JSON.stringify([added, gone])); assert(!gone.join(' ').includes('NEWWORDS'));
+  const other = await page.textContent('#hist-other'); assert(other.includes('Title: was "' + TITLE + '", now "Changed title"'), other); assert(other.includes('Folder: was'), other);
+  assert.deepStrictEqual(await page.evaluate(() => [diffText('a b c', 'a x c').map(p => p.join('')).join('|'), diffText('', 'new').length, diffText('same', 'same').length]), ['=a |-b|+x|= c', 1, 1]);
+  await page.click('#hist-view'); assert((await page.textContent('.modal pre')).includes('ZEBRAQUARTZ')); assert.strictEqual(await page.locator('#hist-text ins').count(), 0);
   await shot('5-history');
   await page.click('#hist-restore');
   await page.waitForFunction(t => document.querySelector('#ed-title')?.value === t, TITLE);
