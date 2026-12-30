@@ -4,7 +4,13 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.30.0, with the relay switched on.
+**Release status:** the live web app is at 0.31.0, with the relay switched on.
+
+## 0.31.0 (30 Dec 2026) Wrong clocks
+- **Fixed:** a device with a wrong clock could win clashes it should have lost, and passed its wrong time on to the other devices it synced with.
+- The app now learns the real time from the relay or Dropbox while syncing (or from another device that has) and stamps edits with that. Changes already stamped in the future are corrected, not thrown away.
+- A device more than 5 minutes out says so, once when it finds out and in Settings > Sync until its clock is right. If two devices sync directly and neither knows the real time, you are told their clocks differ.
+- The relay's replies now include the time. Devices on older versions are unaffected.
 
 ## 0.30.0 (25 Dec 2026) Compare a version with the note now
 - History has a "Changes since then" view. It shows the note's text with what was added after that version in green and what has been removed since in red, word by word.

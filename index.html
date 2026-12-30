@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-EpVoXKwGEY3n5bU2TzvUrB/+P6ITDdRr05p/E1HjgpE=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-GT8NnYxuomsER4uOSAgWUcBJWWqqQBVfjFIg5KmJri8=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-R3jrAILF/+AhBFlTXgahqZYRuNvGK3a3I57D/zJUh+M=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-YKuQdB36I3RYb4oF1BBGBEHN2GcbyMNX4VMP68qg16w=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-gocs7z8bjCCL3e7oJDNKGFYxHDKYTas0ZGXg+F3UFOY=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -528,8 +528,20 @@ const WORDS = ["abacus","abdomen","abdominal","abide","abiding","ability","ablaz
 // ctx   = { store, vault, session, device, saveVault() }
 // store = the app's Store interface (get, put, putMany, manifest, ids, items)
 const Sync = (() => {
-  let clock = 0;
-  const tick = () => (clock = Math.max(Date.now(), clock + 1));
+  // ---- the time ----
+  // Edits are ordered by time, so a device with a wrong clock could win or lose clashes it should not. When something outside the
+  // device (the relay, Dropbox, or another device that has asked one of those) says what the time is, stamps use that instead of
+  // the device's own clock. The knowledge lapses after ten minutes by the device's clock, which also covers the clock being changed.
+  let clock = 0, off = 0, offAt = 0;
+  const AHEAD = 5 * 60e3, LAPSE = 10 * 60e3;
+  const known = () => offAt > 0 && Math.abs(Date.now() - offAt) < LAPSE;
+  const now = () => Date.now() + (known() ? off : 0);
+  const time = ms => { if (!(ms > 1.6e12)) return; const d = ms - Date.now(); off = Math.abs(d) < 60e3 ? 0 : d; offAt = Date.now(); };
+  const skew = () => (known() && Math.abs(off) >= AHEAD ? Math.round(-off / 60e3) : 0);        // minutes this device is fast (or slow, if negative)
+  const tick = () => (clock = Math.max(now(), clock + 1));
+  const sameBytes = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
+  // the same item under another stamp, as when two devices each corrected the time on it
+  const sameItem = (a, b) => !!a && !!b && a.type === b.type && (a.type === 'tomb' || (sameBytes(a.iv, b.iv) && sameBytes(a.ct, b.ct)));
   const seen = mt => { if (mt > clock) clock = mt; };
   const keyOf = r => r.mt + ':' + r.dv;
   const newer = (a, b) => a.mt !== b.mt ? a.mt > b.mt : String(a.dv) > String(b.dv);
@@ -559,6 +571,17 @@ const Sync = (() => {
     ctx.vault.meta = await VN.signMeta(ctx.session, ctx.vault, tick(), ctx.device);
     await ctx.saveVault();
   }
+  // Once the time is known, anything held here that is stamped in the future gets a true stamp. Contents are untouched.
+  async function settle(ctx) {
+    if (!known()) return 0;
+    const lim = now() + AHEAD; let n = 0; if (clock > lim) clock = 0;
+    for (const m of await ctx.store.manifest(ctx.vault.id)) {
+      if (!(m.mt > lim)) continue;
+      const r = await ctx.store.get(m.id); if (r) { await put(ctx, r); n++; }
+    }
+    if (ctx.vault.meta && ctx.vault.meta.mt > lim) { await touchMeta(ctx); n++; }
+    return n;
+  }
   // Items written before sync existed get a stamp derived from their own contents, so every device
   // that holds the same old item gives it the same stamp. Adds fields only; never rewrites contents.
   async function migrate(ctx) {
@@ -587,16 +610,17 @@ const Sync = (() => {
   // entries: the other copy's items (stamps, and contents where already in hand).
   // fetchFull(entry) returns the complete item for an entry whose contents are held elsewhere.
   async function mergeRemote(ctx, rmeta, entries, baseKey, fetchFull) {
-    const { store, vault, session } = ctx;
+    const { store, vault, session } = ctx; await settle(ctx);
+    const lim = known() ? now() + AHEAD : Infinity;
     const base = (vault.sync && vault.sync.base && vault.sync.base[baseKey]) || null;
-    const stats = { pulled: 0, removed: 0, conflicts: 0, rejected: 0, pushed: 0, metaChanged: false, changedIds: [] };
+    const stats = { pulled: 0, removed: 0, conflicts: 0, rejected: 0, pushed: 0, metaChanged: false, changedIds: [], fixed: 0 };
     const lm = new Map((await store.manifest(vault.id)).map(m => [m.id, m]));
     const keepConflict = async rec => {
       if (!rec || rec.type !== 'note') return;
       let obj; try { obj = await VN.openJSON(session, rec); } catch (e) { return; }
       const id = await VN.conflictId(rec.id, rec.mt, rec.dv);
       if (lm.has(id) || await store.get(id)) return;
-      const ver = await put(ctx, { id, type: 'ver', ref: rec.id, ...(await VN.sealJSON(session, id, 'ver', { at: rec.mt, note: obj, conflict: true })) });
+      const ver = await put(ctx, { id, type: 'ver', ref: rec.id, ...(await VN.sealJSON(session, id, 'ver', { at: Math.min(rec.mt, now()), note: obj, conflict: true })) });
       lm.set(id, ver); stats.conflicts++;
     };
     for (const r of entries) {
@@ -604,23 +628,28 @@ const Sync = (() => {
       const l = lm.get(r.id);
       if (l && l.mt === r.mt && String(l.dv) === String(r.dv)) continue;
       const localChanged = !!l && (!base || base[r.id] !== keyOf(l)), remoteChanged = !base || base[r.id] !== keyOf(r);
-      const remoteWins = !l || newer(r, l);
+      // stamped in the future by a device with a fast clock: its time says nothing, so it only wins where nothing changed here
+      const late = r.mt > lim, remoteWins = !l || (late ? !localChanged : newer(r, l));
       const clash = !!l && l.type === 'note' && r.type === 'note' && localChanged && remoteChanged;
       if (!remoteWins && !clash) continue;
       const full = r.sig && (r.type === 'tomb' || r.ct) ? r : await fetchFull(r);      // entries may be bare stamps
       if (!full || full.mt !== r.mt || String(full.dv) !== String(r.dv) || !(await VN.verifyItem(session, full))) { stats.rejected++; continue; }
-      seen(r.mt);
+      if (!late) seen(r.mt);
+      const held = l ? await store.get(r.id) : null, same = sameItem(held, full);
+      if (same && (late || !remoteWins)) continue;
       if (!remoteWins) { await keepConflict(full); continue; }
-      if (clash) await keepConflict(await store.get(r.id));
+      if (clash && !same) await keepConflict(held);
       const { n, seg, ...clean } = full;
-      await store.put(clean); lm.set(r.id, clean);
+      if (late) { await put(ctx, clean); stats.fixed++; } else await store.put(clean);
+      lm.set(r.id, clean);
       stats.pulled++; stats.changedIds.push(r.id); if (r.type === 'tomb') stats.removed++;
     }
     if (rmeta && rmeta.meta && rmeta.meta.sig && (!vault.meta || newer(rmeta.meta, vault.meta))) {
       const cand = { ...vault, name: rmeta.name, hint: rmeta.hint, header: rmeta.header, meta: rmeta.meta };
       if (await VN.verifyMeta(session, cand)) {
         vault.name = cand.name; vault.hint = cand.hint; vault.header = cand.header; vault.meta = cand.meta;
-        seen(cand.meta.mt); stats.metaChanged = true; await ctx.saveVault();
+        if (cand.meta.mt > lim) await touchMeta(ctx); else seen(cand.meta.mt);
+        stats.metaChanged = true; await ctx.saveVault();
       } else stats.rejected++;
     }
     return stats;
@@ -638,6 +667,7 @@ const Sync = (() => {
   // attachments as one file each, so a small change uploads a small file.
   async function runFiles(ctx, remote, baseKey) {
     const { store, vault } = ctx, te = new TextEncoder(), td = new TextDecoder();
+    await settle(ctx);
     for (let attempt = 0; attempt < 4; attempt++) {
       const { index, rev } = await remote.readIndex();
       if (index && (index.format !== 'vaultnotes-sync' || index.vaultId !== vault.id)) throw new Error('The sync folder holds something other than this vault.');
@@ -718,13 +748,14 @@ const Sync = (() => {
     return take.length;
   }
 
-  return { put, tomb, touchMeta, migrate, mergeRemote, recordBase, runFiles, importItems, keyOf, newer, tick };
+  return { put, tomb, touchMeta, migrate, mergeRemote, recordBase, runFiles, importItems, keyOf, newer, tick, time, now, known, skew, settle };
 })();
 
 // Dropbox as a sync folder. Uses Dropbox's sign-in for apps with no server (PKCE, no app secret),
 // and the "copy this code" variant, so there is no redirect back to the app.
 // Only the vault's own app folder is touched, and only ciphertext is sent.
 const Dropbox = (() => {
+  const hooks = { time: null };
   const AUTH = 'https://www.dropbox.com/oauth2/authorize', TOKEN = 'https://api.dropboxapi.com/oauth2/token';
   const API = 'https://api.dropboxapi.com/2/', CONTENT = 'https://content.dropboxapi.com/2/';
   const te = new TextEncoder(), td = new TextDecoder();
@@ -786,6 +817,7 @@ const Dropbox = (() => {
         headers: { 'Dropbox-API-Arg': arg({ path, mode, mute: true, strict_conflict: true }), 'Content-Type': 'application/octet-stream' } });
       if (res.status === 409) { const t = await tag(res); if (t.startsWith('path/conflict')) return false; throw new Error('Dropbox refused the upload (' + t + ').'); }
       if (!res.ok) throw new Error('Dropbox refused the upload (' + res.status + ').');
+      const j = await res.json().catch(() => ({})); if (hooks.time && j && j.server_modified) hooks.time(Date.parse(j.server_modified));      // Dropbox's idea of the time
       return true;
     }
     async function folders() {
@@ -837,7 +869,7 @@ const Dropbox = (() => {
     }
     return { remote, folders, box };
   }
-  return { begin, finish, client };
+  return { begin, finish, client, hooks };
 })();
 
 // Device-to-device sync over the local network. Two browsers open a direct, encrypted connection
@@ -988,8 +1020,9 @@ const Peer = (() => {
   async function exchange(ctx, link, hello, who, waitMs) {
     const { store, vault } = ctx, nonce = VN.b64(VN.rand(32));
     const mac = async (...parts) => VN.b64(new Uint8Array(await crypto.subtle.sign('HMAC', ctx.session.macKey, te.encode(['direct', vault.id, link.check ? VN.b64(link.check) : '', ...parts].join('|')))));
-    const mine = await store.manifest(vault.id);
-    await link.send({ t: 'hello', proto: 1, vaultId: vault.id, device: ctx.device, meta: VN.metaOut(vault), items: mine,
+    await Sync.settle(ctx);
+    const mine = await store.manifest(vault.id), early = !!hello;
+    await link.send({ t: 'hello', proto: 1, clock: Date.now(), ...(Sync.known() ? { now: Sync.now() } : {}), vaultId: vault.id, device: ctx.device, meta: VN.metaOut(vault), items: mine,
       ...(who && link.check ? { id: who.id, name: who.name, nonce, proof: await mac('hello', ctx.device, who.id, nonce) } : {}) });
     hello = hello || await Promise.race([link.next('hello'), ...(waitMs ? [sleep(waitMs).then(() => { throw new Error('The other device did not answer.'); })] : []),
       link.next('x-hello').then(() => { throw new Error('The other device is in the Files tab. To sync a vault, choose "Sync with another device" in the vault\'s settings there.'); })]);
@@ -1001,6 +1034,8 @@ const Peer = (() => {
       if (!/^[a-z0-9]{6,40}$/.test(String(hello.id)) || hello.id === who.id || hello.nonce === nonce || hello.proof !== await mac('hello', hello.device, hello.id, hello.nonce)) throw new Error('The other device could not prove it holds this vault. Someone may be in the middle, so nothing was sent.');
       peer = { id: hello.id, name: String(hello.name || '').replace(/[\x00-\x1f]/g, '').trim().slice(0, 40) || 'Another device', secret: null };
     }
+    // a greeting that has just arrived can tell this device the time, if the other one has it from the relay or Dropbox
+    let apart = 0; if (!early && !Sync.known()) { if (hello.now) Sync.time(hello.now); else if (hello.clock) apart = Math.round((Date.now() - hello.clock) / 60e3); }
     const lm = new Map(mine.map(m => [m.id, m]));
     const want = hello.items.filter(r => {
       const l = lm.get(r.id);
@@ -1028,7 +1063,7 @@ const Peer = (() => {
     let rmeta = null; try { rmeta = VN.metaIn(vault.id, hello.meta); } catch (e) {}
     const stats = await Sync.mergeRemote(ctx, rmeta, entries, 'peer:' + hello.device, async e => got.get(e.id) || null);
     await Sync.recordBase(ctx, 'peer:' + hello.device);
-    stats.pushed = sent;
+    stats.pushed = sent; if (Math.abs(apart) >= 5) stats.apart = apart;
     if (peer) {        // do both still share the same pairing secret? if not, both work out the same new one
       const have = who.known(peer.id), tag = have ? await mac('pk', have) : '';
       await link.send({ t: 'pk', tag }); const other = await Promise.race([link.next('pk'), sleep(15000).then(() => { throw new Error('The other device stopped answering.'); })]);
@@ -1651,7 +1686,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.30.0';
+const APP_VERSION = '0.31.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -2598,7 +2633,7 @@ async function openSettings() {
       v.header.kdf.alg !== VN.ARGON && h('div', { class: 'stack', style: 'gap:.4rem' },
         h('p', { class: 'small ' + (S.argon ? 'warn' : 'muted'), text: S.argon ? 'This vault uses the older passphrase protection (PBKDF2). Argon2id makes passphrase guessing much more expensive.' : 'This page cannot run Argon2id, so the vault stays on PBKDF2 here.' }),
         S.argon && h('div', { class: 'row' }, b('kdf', 'Upgrade to Argon2id'))),
-      h('h3', { text: 'Sync' }),
+      h('h3', { text: 'Sync' }), clockText() ? h('p', { class: 'small bad', id: 'clock-note', text: clockText() }) : null,
       v.sync && v.sync.dropbox
         ? h('div', { class: 'stack', style: 'gap:.4rem' },
             h('p', { class: 'small ' + (v.sync.dropbox.err ? 'bad' : 'muted'), id: 'set-syncstate', text: v.sync.dropbox.err ? 'Dropbox sync problem: ' + v.sync.dropbox.err : v.sync.dropbox.last ? 'Dropbox: last synced ' + fmtDate(v.sync.dropbox.last) + '.' : 'Dropbox is connected. Not synced yet.' }),
@@ -3457,10 +3492,21 @@ async function rlMany(get, put) {        // the relay takes 40 reads and 12 writ
   const out = []; for (let i = 0; i * 40 < get.length || i * 12 < put.length; i++) out.push(...(await rlCall({ get: get.slice(i * 40, i * 40 + 40), put: put.slice(i * 12, i * 12 + 12) })).get);
   return out;
 }
+// The relay and Dropbox both say what the time is. A device that is more than five minutes out is told once, and its stamps are corrected.
+let clockTold = false;
+function clockText() {
+  const m = Sync.skew(); if (!m) return '';
+  const n = Math.abs(m), much = n < 120 ? n + ' minutes' : n < 2880 ? Math.round(n / 60) + ' hours' : Math.round(n / 1440) + ' days';
+  return 'This device\'s clock is about ' + much + (m > 0 ? ' fast' : ' slow') + '. Vault Notes allows for it when syncing, but set the date and time to automatic in the device\'s settings.';
+}
+function heardTime(ms) { Sync.time(ms); const t = clockText(); if (t && !clockTold && S.session) { clockTold = true; toast(t); S.unsynced = true; queueSync(2000); } }
+Dropbox.hooks.time = heardTime;
 async function rlCall(body) {
+  const sent = Date.now();
   let r; try { r = await fetch(RELAY + '/api/box', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) }); } catch (e) { throw new Error('The relay could not be reached.'); }
   if (!r.ok) throw new Error(r.status === 429 ? 'The relay is busy. Try again in a minute.' : r.status === 503 ? 'The relay has no storage set up yet.' : 'The relay refused the request (' + r.status + ').');
-  return r.json();
+  const j = await r.json(); if (j.now && Date.now() - sent < 20000) heardTime(j.now + (Date.now() - sent) / 2);
+  return j;
 }
 async function rlKeys(secret) {
   const mac = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -4426,6 +4472,7 @@ async function runPeer(link, hello) {
     await modal('The two devices are in step', close => h('div', { class: 'stack' },
       checkLine(link, 'peer-check'),
       h('p', { id: 'peer-result', text: st.pulled + ' item(s) received and ' + st.pushed + ' sent.' + (st.conflicts ? ' ' + st.conflicts + ' note(s) had been changed on both devices; the earlier versions are in History.' : '') + (st.rejected ? ' ' + st.rejected + ' item(s) failed their integrity check and were ignored.' : '') }),
+      st.apart ? h('p', { class: 'small bad', id: 'peer-clock', text: 'The clocks on these two devices are ' + Math.abs(st.apart) + ' minutes apart, with this one ' + (st.apart > 0 ? 'ahead' : 'behind') + '. Set the date and time to automatic on both, or the wrong edit could win when both change the same note.' }) : null,
       RELAY && st.peer && vsOn() ? h('p', { class: 'small muted', id: 'peer-remembered', text: 'This vault now remembers ' + st.peer.name + '. From now on they sync by themselves whenever both have it unlocked, and it is listed in the Send tab while this vault is open.' }) : null,
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', id: 'peer-done', onclick: () => close() }, 'Done'))));
   } catch (e) { toast((e && e.message) || 'The sync did not finish.'); }

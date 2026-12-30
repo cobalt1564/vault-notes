@@ -155,5 +155,36 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   assert.strictEqual((await fresh.get('n1')).type, 'tomb');
   assert(await VN.verifyItem(A.ctx.session, await fresh.get('n4')), 'signatures survive export and import');
 
+  // 13. a device whose clock is a year fast
+  const real = Date.now, YEAR = 365 * 864e5, load = () => { delete require.cache[require.resolve('./sync.js')]; return require('./sync.js'); };
+  const v13 = await VN.createVault('Clocks', PASS, { iter: 1000 });
+  const dev = async (name, ahead) => {
+    const S = load(), store = memStore(), session = await VN.openVault(v13.vault, PASS, v13.vault.sk), c = { store, vault: structuredClone(v13.vault), session, device: name, saveVault: async () => {} };
+    const on = async fn => { Date.now = () => real() + ahead; try { return await fn(); } finally { Date.now = real; } };
+    const o = { S, c, store, tell: () => on(async () => S.time(real())), sync: r => on(() => S.runFiles(c, r, 'dropbox')), skew: () => on(async () => S.skew()),
+      note: (id, title) => on(async () => S.put(c, { id, type: 'note', ref: '', ...(await VN.sealJSON(session, id, 'note', { id, title, atts: [] })) })), del: id => on(() => S.tomb(c, [id])),
+      read: async id => { const r = await store.get(id); return r && r.type === 'note' ? (await VN.openJSON(session, r)).title : r ? r.type : undefined; }, future: async () => (await store.manifest(c.vault.id)).filter(m => m.mt > real() + 6e5).length,
+      vers: async id => { const out = []; for (const r of await store.byRef(id)) out.push((await VN.openJSON(session, r)).note.title); return out; } };
+    await on(() => S.migrate(c)); return o;
+  };
+  const F = await dev('ffff', YEAR), G = await dev('gggg', 0), r13 = memRemote();
+  G.c.vault.meta = F.c.vault.meta;
+  await F.note('a', 'from the fast one'); await F.sync(r13); assert.strictEqual(await F.future(), 1, 'nothing outside has said the time yet');
+  await G.tell(); assert.strictEqual(await G.skew(), 0); st = await G.sync(r13);
+  assert.strictEqual(st.fixed, 1); assert.strictEqual(await G.read('a'), 'from the fast one', 'its new note still arrives'); assert.strictEqual(await G.future(), 0, 'and the wrong time does not');
+  await sleep(2); await G.note('a', 'edited later on the good one'); assert.strictEqual(await G.future(), 0, 'a wrong clock does not spread'); await G.sync(r13);
+  await F.tell(); assert.strictEqual(await F.skew(), 365 * 1440); await F.sync(r13); await G.sync(r13); await F.sync(r13);
+  assert.strictEqual(await F.future(), 0);
+  // both changed as far as the fast device can tell (it had to restamp its copy); nothing is lost either way
+  for (const d of [F, G]) { const all = [await d.read('a'), ...await d.vers('a')]; assert(all.includes('edited later on the good one'), JSON.stringify(all)); }
+  await sleep(2); await G.note('a', 'good one again'); await G.sync(r13); await F.sync(r13); assert.strictEqual(await F.read('a'), 'good one again', 'once the time is known, the later edit wins');
+  await F.note('b', 'made with a corrected stamp'); assert.strictEqual(await F.future(), 0); await F.sync(r13); st = await G.sync(r13); assert.strictEqual(await G.read('b'), 'made with a corrected stamp'); assert.strictEqual(st.fixed, 0);
+  const sigs = async d => JSON.stringify((await d.store.manifest(d.c.vault.id)).map(m => m.id + '@' + m.mt + m.dv).sort()); await G.sync(r13); await F.sync(r13); assert.strictEqual(await sigs(F), await sigs(G), 'both settle on the same state');
+  const w = r13.puts; await F.sync(r13); await G.sync(r13); assert.strictEqual(r13.puts, w, 'and then stay quiet');
+  // a deletion from a device that still has the wrong time does not beat an edit it never saw
+  const H = await dev('hhhh', YEAR); H.c.vault.meta = G.c.vault.meta; await H.sync(r13); await H.del('b'); await sleep(2); await G.note('b', 'edited meanwhile'); await H.sync(r13); await G.sync(r13); assert.strictEqual(await G.read('b'), 'edited meanwhile');
+  // a slow device: its edits count at the true time
+  const L = await dev('llll', -YEAR); L.c.vault.meta = G.c.vault.meta; await L.tell(); assert.strictEqual(await L.skew(), -365 * 1440); await L.sync(r13); await sleep(2); await L.note('b', 'from the slow one'); await L.sync(r13); await G.sync(r13); assert.strictEqual(await G.read('b'), 'from the slow one');
+
   console.log('ALL SYNC TESTS PASSED');
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

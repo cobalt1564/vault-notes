@@ -41,10 +41,10 @@ export function makeRelay({ store, origins, ready = () => true }) {
       && Array.isArray(del) && del.length <= 40 && del.every(k => KEY.test(k))
       && Array.isArray(put) && put.length <= 12 && put.every(p => p && KEY.test(p.k) && typeof p.v === 'string' && p.v.length <= 8000 && Number.isInteger(p.ttl) && p.ttl >= 10 && p.ttl <= 600);
     if (!good) return json(400, { error: 'bad request' });
-    if (!get.length && !put.length && !del.length) return json(200, { get: [] });
+    if (!get.length && !put.length && !del.length) return json(200, { get: [], now: Date.now() });      // `now` lets a device notice that its clock is wrong
     try {
       const values = await store.run({ get, put, del });
-      return json(200, { get: get.length ? get.map((_, i) => (typeof values[i] === 'string' ? values[i] : null)) : [] });
+      return json(200, { get: get.length ? get.map((_, i) => (typeof values[i] === 'string' ? values[i] : null)) : [], now: Date.now() });
     } catch (e) { return json(502, { error: 'storage problem' }); }
   };
 }

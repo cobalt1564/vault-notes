@@ -2,6 +2,7 @@
 // and the "copy this code" variant, so there is no redirect back to the app.
 // Only the vault's own app folder is touched, and only ciphertext is sent.
 const Dropbox = (() => {
+  const hooks = { time: null };
   const AUTH = 'https://www.dropbox.com/oauth2/authorize', TOKEN = 'https://api.dropboxapi.com/oauth2/token';
   const API = 'https://api.dropboxapi.com/2/', CONTENT = 'https://content.dropboxapi.com/2/';
   const te = new TextEncoder(), td = new TextDecoder();
@@ -63,6 +64,7 @@ const Dropbox = (() => {
         headers: { 'Dropbox-API-Arg': arg({ path, mode, mute: true, strict_conflict: true }), 'Content-Type': 'application/octet-stream' } });
       if (res.status === 409) { const t = await tag(res); if (t.startsWith('path/conflict')) return false; throw new Error('Dropbox refused the upload (' + t + ').'); }
       if (!res.ok) throw new Error('Dropbox refused the upload (' + res.status + ').');
+      const j = await res.json().catch(() => ({})); if (hooks.time && j && j.server_modified) hooks.time(Date.parse(j.server_modified));      // Dropbox's idea of the time
       return true;
     }
     async function folders() {
@@ -114,6 +116,6 @@ const Dropbox = (() => {
     }
     return { remote, folders, box };
   }
-  return { begin, finish, client };
+  return { begin, finish, client, hooks };
 })();
 if (typeof module !== 'undefined') module.exports = Dropbox;

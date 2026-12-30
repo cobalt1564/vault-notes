@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.30.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.31.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -64,6 +64,7 @@ Changing the passphrase, Secret Key or derivation method re-encrypts only the ma
 ## Sync design
 
 - **Change stamps.** Every item has `mt` (time of last change, never going backwards on a device), `dv` (device id) and `sig = HMAC(macKey, id | type | ref | mt | dv | SHA-256(ciphertext))`.
+- **Time.** Stamps use the device's clock corrected by an outside time when one was heard in the last ten minutes: `now` in every relay reply, `server_modified` in every Dropbox upload reply, or `now` in a direct-sync greeting from a device that knows it. While the time is known, held items stamped more than 5 minutes ahead are re-stamped at the start of a sync, and an incoming one is accepted only where nothing changed locally (else a note goes to History), then re-stamped. Its future time never moves the local clock. The same ciphertext under two stamps is not a clash. While the time is not known, stamps are taken as they are.
 - **Deletion markers.** A permanent delete replaces the item with a signed marker (`type: tomb`) holding no content.
 - **Merge rule.** For each item the higher stamp wins. If both copies of a *note* changed since the two sides last agreed, the losing copy is decrypted and filed as a History version under an id derived from the note id and its stamp, so every device files it once.
 - **Integrity.** Anything from a remote is accepted only if its signature verifies. A service can withhold updates but cannot forge a deletion, bump a stamp, swap contents or change the vault's name, hint or lock.
@@ -168,7 +169,7 @@ Twenty suites: encryption core; sync engine with simulated devices; the Files ar
 - If two devices change the key record (for example each adds a person) before syncing, the newer change wins and the other is not merged.
 - Keys use P-256, which a large quantum computer could break; vault encryption does not depend on it.
 - Two-factor codes kept beside the password they protect are less of a second factor than codes on a separate device.
-- Sync relies on device clocks to order edits. A device with a badly wrong clock can win or lose a clash it should not; the losing text is still kept in History.
+- Edits are ordered by time. A wrong clock is corrected only once the relay or Dropbox has been reached; until then, or on devices that use neither, it can win or lose a clash it should not. The losing text is still kept in History.
 - A note edited after it was permanently deleted elsewhere comes back, but its deleted attachments do not.
 - Browser storage can be cleared by the browser, which is why it is treated as a working copy.
 - A compromised device, keylogger or weak passphrase defeats any of this.

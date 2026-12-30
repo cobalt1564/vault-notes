@@ -146,8 +146,9 @@ const Peer = (() => {
   async function exchange(ctx, link, hello, who, waitMs) {
     const { store, vault } = ctx, nonce = VN.b64(VN.rand(32));
     const mac = async (...parts) => VN.b64(new Uint8Array(await crypto.subtle.sign('HMAC', ctx.session.macKey, te.encode(['direct', vault.id, link.check ? VN.b64(link.check) : '', ...parts].join('|')))));
-    const mine = await store.manifest(vault.id);
-    await link.send({ t: 'hello', proto: 1, vaultId: vault.id, device: ctx.device, meta: VN.metaOut(vault), items: mine,
+    await Sync.settle(ctx);
+    const mine = await store.manifest(vault.id), early = !!hello;
+    await link.send({ t: 'hello', proto: 1, clock: Date.now(), ...(Sync.known() ? { now: Sync.now() } : {}), vaultId: vault.id, device: ctx.device, meta: VN.metaOut(vault), items: mine,
       ...(who && link.check ? { id: who.id, name: who.name, nonce, proof: await mac('hello', ctx.device, who.id, nonce) } : {}) });
     hello = hello || await Promise.race([link.next('hello'), ...(waitMs ? [sleep(waitMs).then(() => { throw new Error('The other device did not answer.'); })] : []),
       link.next('x-hello').then(() => { throw new Error('The other device is in the Files tab. To sync a vault, choose "Sync with another device" in the vault\'s settings there.'); })]);
@@ -159,6 +160,8 @@ const Peer = (() => {
       if (!/^[a-z0-9]{6,40}$/.test(String(hello.id)) || hello.id === who.id || hello.nonce === nonce || hello.proof !== await mac('hello', hello.device, hello.id, hello.nonce)) throw new Error('The other device could not prove it holds this vault. Someone may be in the middle, so nothing was sent.');
       peer = { id: hello.id, name: String(hello.name || '').replace(/[\x00-\x1f]/g, '').trim().slice(0, 40) || 'Another device', secret: null };
     }
+    // a greeting that has just arrived can tell this device the time, if the other one has it from the relay or Dropbox
+    let apart = 0; if (!early && !Sync.known()) { if (hello.now) Sync.time(hello.now); else if (hello.clock) apart = Math.round((Date.now() - hello.clock) / 60e3); }
     const lm = new Map(mine.map(m => [m.id, m]));
     const want = hello.items.filter(r => {
       const l = lm.get(r.id);
@@ -186,7 +189,7 @@ const Peer = (() => {
     let rmeta = null; try { rmeta = VN.metaIn(vault.id, hello.meta); } catch (e) {}
     const stats = await Sync.mergeRemote(ctx, rmeta, entries, 'peer:' + hello.device, async e => got.get(e.id) || null);
     await Sync.recordBase(ctx, 'peer:' + hello.device);
-    stats.pushed = sent;
+    stats.pushed = sent; if (Math.abs(apart) >= 5) stats.apart = apart;
     if (peer) {        // do both still share the same pairing secret? if not, both work out the same new one
       const have = who.known(peer.id), tag = have ? await mac('pk', have) : '';
       await link.send({ t: 'pk', tag }); const other = await Promise.race([link.next('pk'), sleep(15000).then(() => { throw new Error('The other device stopped answering.'); })]);

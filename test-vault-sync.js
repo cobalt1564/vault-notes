@@ -99,6 +99,11 @@ const RELAY = 'https://relay.example.test';
   await A.until(() => allPeers().some(p => p.name === 'Hall tablet'), null, 'the new name did not reach the other device'); await A.inStep(); await B.inStep(); step('a device can be renamed from the vault settings, and the others pick it up');
   await B.page.keyboard.press('Escape');
 
+  // a clock two days fast: noticed through the relay, said in Settings, and the edit is stamped with the real time
+  await B.page.evaluate(() => { const r = Date.now; Date.now = () => r() + 2 * 864e5; Vs.at = Vs.putAt = Vs.quietUntil = 0; }); await B.page.evaluate(() => vsTick()); await B.until(() => Sync.skew() === 2880, null, 'did not notice its clock');
+  await B.page.evaluate(() => document.querySelector('#modal-root').replaceChildren()); await B.note('Made with a fast clock', 'x'); await A.has('Made with a fast clock'); assert.strictEqual(await A.page.evaluate(async () => (await Store.manifest(S.vault.id)).filter(m => m.mt > Date.now() + 6e4).length), 0);
+  await B.page.click('#settings'); assert(/about 2 days fast/.test(await B.page.textContent('#clock-note'))); await B.page.reload(); B.name = 'Kitchen tablet';      /* the test sets the name afresh on every load */ await B.page.waitForSelector('[data-open]'); await unlock(B); await B.inStep(); step('a wrong clock is noticed and corrected');
+
   // a device with a different vault open is turned away, and is not remembered
   await C.create('Different');
   await short(A, async () => { await C.page.click('#settings'); await C.page.click('#set-peer'); }, C);

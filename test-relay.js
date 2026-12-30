@@ -35,15 +35,15 @@ const K = n => n.toString(16).padStart(48, 'a');
   assert.strictEqual(store.calls, 0, 'refused requests never reach storage');
 
   // leave a note, read it, remove it
-  r = await call({ put: [{ k: K(1), v: 'sealed-note', ttl: 60 }] }); assert.deepStrictEqual(r.json, { get: [] });
-  r = await call({ get: [K(1), K(2)] }); assert.deepStrictEqual(r.json, { get: ['sealed-note', null] });
+  r = await call({ put: [{ k: K(1), v: 'sealed-note', ttl: 60 }] }); assert.deepStrictEqual(noTime(r.json), { get: [] });
+  r = await call({ get: [K(1), K(2)] }); assert.deepStrictEqual(noTime(r.json), { get: ['sealed-note', null] });
   assert([...store.data.keys()].every(k => k.startsWith('vn:')));
-  r = await call({ get: [K(1)], put: [{ k: K(2), v: 'two', ttl: 10 }], del: [K(1)] }); assert.deepStrictEqual(r.json, { get: ['sealed-note'] });
-  r = await call({ get: [K(1), K(2)] }); assert.deepStrictEqual(r.json, { get: [null, 'two'] });
+  r = await call({ get: [K(1)], put: [{ k: K(2), v: 'two', ttl: 10 }], del: [K(1)] }); assert.deepStrictEqual(noTime(r.json), { get: ['sealed-note'] });
+  r = await call({ get: [K(1), K(2)] }); assert.deepStrictEqual(noTime(r.json), { get: [null, 'two'] });
   // notes run out by themselves
-  store.advance(9000); assert.deepStrictEqual((await call({ get: [K(2)] })).json, { get: ['two'] });
-  store.advance(2000); assert.deepStrictEqual((await call({ get: [K(2)] })).json, { get: [null] });
-  assert.deepStrictEqual((await call({})).json, { get: [] });
+  store.advance(9000); assert.deepStrictEqual(noTime((await call({ get: [K(2)] })).json), { get: ['two'] });
+  store.advance(2000); assert.deepStrictEqual(noTime((await call({ get: [K(2)] })).json), { get: [null] });
+  assert.deepStrictEqual(noTime((await call({})).json), { get: [] });
 
   // anything outside the narrow shape is refused before storage is touched
   const before = store.calls;
@@ -89,7 +89,7 @@ const K = n => n.toString(16).padStart(48, 'a');
     // through the full service, as the Worker wires it up
     const relayCf = makeRelay({ store: { run: async ops => boxRun(sql, ops) }, origins: () => [HOME], ready: () => true });
     const cf = async body => { const r = await relayCf(new Request('https://relay.workers.test/api/box', { method: 'POST', headers: { origin: HOME }, body: JSON.stringify(body) }), '5.5.5.5'); return { status: r.status, json: await r.json() }; };
-    assert.deepStrictEqual((await cf({ put: [{ k: K(4), v: 'sealed', ttl: 60 }], get: [K(4)] })).json, { get: [null] }); assert.deepStrictEqual((await cf({ get: [K(4), K(5)] })).json, { get: ['sealed', null] });
+    assert.deepStrictEqual(noTime((await cf({ put: [{ k: K(4), v: 'sealed', ttl: 60 }], get: [K(4)] })).json), { get: [null] }); assert.deepStrictEqual(noTime((await cf({ get: [K(4), K(5)] })).json), { get: ['sealed', null] });
     assert.strictEqual((await cf({ get: ['x'] })).status, 400);
     // the Worker file and its settings agree with each other
     const fs = require('fs'), worker = fs.readFileSync(path.join(__dirname, 'relay', 'worker.js'), 'utf8'), conf = JSON.parse(fs.readFileSync(path.join(__dirname, 'relay', 'wrangler.jsonc'), 'utf8').replace(/^\s*\/\/.*$/gm, ''));
@@ -103,3 +103,6 @@ const K = n => n.toString(16).padStart(48, 'a');
 
   console.log('ALL RELAY-SERVICE TESTS PASSED');
 })().catch(e => { console.error('RELAY TEST FAIL:', e); process.exit(1); });
+
+// every answer also says what the time is
+function noTime(j) { const { now, ...rest } = j; if (Math.abs(now - Date.now()) > 5000) throw new Error('the reply has no usable time: ' + now); return rest; }

@@ -204,7 +204,7 @@ html{touch-action:manipulation}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.30.0';
+const APP_VERSION = '0.31.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1151,7 +1151,7 @@ async function openSettings() {
       v.header.kdf.alg !== VN.ARGON && h('div', { class: 'stack', style: 'gap:.4rem' },
         h('p', { class: 'small ' + (S.argon ? 'warn' : 'muted'), text: S.argon ? 'This vault uses the older passphrase protection (PBKDF2). Argon2id makes passphrase guessing much more expensive.' : 'This page cannot run Argon2id, so the vault stays on PBKDF2 here.' }),
         S.argon && h('div', { class: 'row' }, b('kdf', 'Upgrade to Argon2id'))),
-      h('h3', { text: 'Sync' }),
+      h('h3', { text: 'Sync' }), clockText() ? h('p', { class: 'small bad', id: 'clock-note', text: clockText() }) : null,
       v.sync && v.sync.dropbox
         ? h('div', { class: 'stack', style: 'gap:.4rem' },
             h('p', { class: 'small ' + (v.sync.dropbox.err ? 'bad' : 'muted'), id: 'set-syncstate', text: v.sync.dropbox.err ? 'Dropbox sync problem: ' + v.sync.dropbox.err : v.sync.dropbox.last ? 'Dropbox: last synced ' + fmtDate(v.sync.dropbox.last) + '.' : 'Dropbox is connected. Not synced yet.' }),
@@ -2010,10 +2010,21 @@ async function rlMany(get, put) {        // the relay takes 40 reads and 12 writ
   const out = []; for (let i = 0; i * 40 < get.length || i * 12 < put.length; i++) out.push(...(await rlCall({ get: get.slice(i * 40, i * 40 + 40), put: put.slice(i * 12, i * 12 + 12) })).get);
   return out;
 }
+// The relay and Dropbox both say what the time is. A device that is more than five minutes out is told once, and its stamps are corrected.
+let clockTold = false;
+function clockText() {
+  const m = Sync.skew(); if (!m) return '';
+  const n = Math.abs(m), much = n < 120 ? n + ' minutes' : n < 2880 ? Math.round(n / 60) + ' hours' : Math.round(n / 1440) + ' days';
+  return 'This device\'s clock is about ' + much + (m > 0 ? ' fast' : ' slow') + '. Vault Notes allows for it when syncing, but set the date and time to automatic in the device\'s settings.';
+}
+function heardTime(ms) { Sync.time(ms); const t = clockText(); if (t && !clockTold && S.session) { clockTold = true; toast(t); S.unsynced = true; queueSync(2000); } }
+Dropbox.hooks.time = heardTime;
 async function rlCall(body) {
+  const sent = Date.now();
   let r; try { r = await fetch(RELAY + '/api/box', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body) }); } catch (e) { throw new Error('The relay could not be reached.'); }
   if (!r.ok) throw new Error(r.status === 429 ? 'The relay is busy. Try again in a minute.' : r.status === 503 ? 'The relay has no storage set up yet.' : 'The relay refused the request (' + r.status + ').');
-  return r.json();
+  const j = await r.json(); if (j.now && Date.now() - sent < 20000) heardTime(j.now + (Date.now() - sent) / 2);
+  return j;
 }
 async function rlKeys(secret) {
   const mac = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -2979,6 +2990,7 @@ async function runPeer(link, hello) {
     await modal('The two devices are in step', close => h('div', { class: 'stack' },
       checkLine(link, 'peer-check'),
       h('p', { id: 'peer-result', text: st.pulled + ' item(s) received and ' + st.pushed + ' sent.' + (st.conflicts ? ' ' + st.conflicts + ' note(s) had been changed on both devices; the earlier versions are in History.' : '') + (st.rejected ? ' ' + st.rejected + ' item(s) failed their integrity check and were ignored.' : '') }),
+      st.apart ? h('p', { class: 'small bad', id: 'peer-clock', text: 'The clocks on these two devices are ' + Math.abs(st.apart) + ' minutes apart, with this one ' + (st.apart > 0 ? 'ahead' : 'behind') + '. Set the date and time to automatic on both, or the wrong edit could win when both change the same note.' }) : null,
       RELAY && st.peer && vsOn() ? h('p', { class: 'small muted', id: 'peer-remembered', text: 'This vault now remembers ' + st.peer.name + '. From now on they sync by themselves whenever both have it unlocked, and it is listed in the Send tab while this vault is open.' }) : null,
       h('div', { class: 'row end' }, h('button', { class: 'btn primary', id: 'peer-done', onclick: () => close() }, 'Done'))));
   } catch (e) { toast((e && e.message) || 'The sync did not finish.'); }

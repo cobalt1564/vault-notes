@@ -4,8 +4,20 @@
 // ctx   = { store, vault, session, device, saveVault() }
 // store = the app's Store interface (get, put, putMany, manifest, ids, items)
 const Sync = (() => {
-  let clock = 0;
-  const tick = () => (clock = Math.max(Date.now(), clock + 1));
+  // ---- the time ----
+  // Edits are ordered by time, so a device with a wrong clock could win or lose clashes it should not. When something outside the
+  // device (the relay, Dropbox, or another device that has asked one of those) says what the time is, stamps use that instead of
+  // the device's own clock. The knowledge lapses after ten minutes by the device's clock, which also covers the clock being changed.
+  let clock = 0, off = 0, offAt = 0;
+  const AHEAD = 5 * 60e3, LAPSE = 10 * 60e3;
+  const known = () => offAt > 0 && Math.abs(Date.now() - offAt) < LAPSE;
+  const now = () => Date.now() + (known() ? off : 0);
+  const time = ms => { if (!(ms > 1.6e12)) return; const d = ms - Date.now(); off = Math.abs(d) < 60e3 ? 0 : d; offAt = Date.now(); };
+  const skew = () => (known() && Math.abs(off) >= AHEAD ? Math.round(-off / 60e3) : 0);        // minutes this device is fast (or slow, if negative)
+  const tick = () => (clock = Math.max(now(), clock + 1));
+  const sameBytes = (a, b) => !!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]);
+  // the same item under another stamp, as when two devices each corrected the time on it
+  const sameItem = (a, b) => !!a && !!b && a.type === b.type && (a.type === 'tomb' || (sameBytes(a.iv, b.iv) && sameBytes(a.ct, b.ct)));
   const seen = mt => { if (mt > clock) clock = mt; };
   const keyOf = r => r.mt + ':' + r.dv;
   const newer = (a, b) => a.mt !== b.mt ? a.mt > b.mt : String(a.dv) > String(b.dv);
@@ -35,6 +47,17 @@ const Sync = (() => {
     ctx.vault.meta = await VN.signMeta(ctx.session, ctx.vault, tick(), ctx.device);
     await ctx.saveVault();
   }
+  // Once the time is known, anything held here that is stamped in the future gets a true stamp. Contents are untouched.
+  async function settle(ctx) {
+    if (!known()) return 0;
+    const lim = now() + AHEAD; let n = 0; if (clock > lim) clock = 0;
+    for (const m of await ctx.store.manifest(ctx.vault.id)) {
+      if (!(m.mt > lim)) continue;
+      const r = await ctx.store.get(m.id); if (r) { await put(ctx, r); n++; }
+    }
+    if (ctx.vault.meta && ctx.vault.meta.mt > lim) { await touchMeta(ctx); n++; }
+    return n;
+  }
   // Items written before sync existed get a stamp derived from their own contents, so every device
   // that holds the same old item gives it the same stamp. Adds fields only; never rewrites contents.
   async function migrate(ctx) {
@@ -63,16 +86,17 @@ const Sync = (() => {
   // entries: the other copy's items (stamps, and contents where already in hand).
   // fetchFull(entry) returns the complete item for an entry whose contents are held elsewhere.
   async function mergeRemote(ctx, rmeta, entries, baseKey, fetchFull) {
-    const { store, vault, session } = ctx;
+    const { store, vault, session } = ctx; await settle(ctx);
+    const lim = known() ? now() + AHEAD : Infinity;
     const base = (vault.sync && vault.sync.base && vault.sync.base[baseKey]) || null;
-    const stats = { pulled: 0, removed: 0, conflicts: 0, rejected: 0, pushed: 0, metaChanged: false, changedIds: [] };
+    const stats = { pulled: 0, removed: 0, conflicts: 0, rejected: 0, pushed: 0, metaChanged: false, changedIds: [], fixed: 0 };
     const lm = new Map((await store.manifest(vault.id)).map(m => [m.id, m]));
     const keepConflict = async rec => {
       if (!rec || rec.type !== 'note') return;
       let obj; try { obj = await VN.openJSON(session, rec); } catch (e) { return; }
       const id = await VN.conflictId(rec.id, rec.mt, rec.dv);
       if (lm.has(id) || await store.get(id)) return;
-      const ver = await put(ctx, { id, type: 'ver', ref: rec.id, ...(await VN.sealJSON(session, id, 'ver', { at: rec.mt, note: obj, conflict: true })) });
+      const ver = await put(ctx, { id, type: 'ver', ref: rec.id, ...(await VN.sealJSON(session, id, 'ver', { at: Math.min(rec.mt, now()), note: obj, conflict: true })) });
       lm.set(id, ver); stats.conflicts++;
     };
     for (const r of entries) {
@@ -80,23 +104,28 @@ const Sync = (() => {
       const l = lm.get(r.id);
       if (l && l.mt === r.mt && String(l.dv) === String(r.dv)) continue;
       const localChanged = !!l && (!base || base[r.id] !== keyOf(l)), remoteChanged = !base || base[r.id] !== keyOf(r);
-      const remoteWins = !l || newer(r, l);
+      // stamped in the future by a device with a fast clock: its time says nothing, so it only wins where nothing changed here
+      const late = r.mt > lim, remoteWins = !l || (late ? !localChanged : newer(r, l));
       const clash = !!l && l.type === 'note' && r.type === 'note' && localChanged && remoteChanged;
       if (!remoteWins && !clash) continue;
       const full = r.sig && (r.type === 'tomb' || r.ct) ? r : await fetchFull(r);      // entries may be bare stamps
       if (!full || full.mt !== r.mt || String(full.dv) !== String(r.dv) || !(await VN.verifyItem(session, full))) { stats.rejected++; continue; }
-      seen(r.mt);
+      if (!late) seen(r.mt);
+      const held = l ? await store.get(r.id) : null, same = sameItem(held, full);
+      if (same && (late || !remoteWins)) continue;
       if (!remoteWins) { await keepConflict(full); continue; }
-      if (clash) await keepConflict(await store.get(r.id));
+      if (clash && !same) await keepConflict(held);
       const { n, seg, ...clean } = full;
-      await store.put(clean); lm.set(r.id, clean);
+      if (late) { await put(ctx, clean); stats.fixed++; } else await store.put(clean);
+      lm.set(r.id, clean);
       stats.pulled++; stats.changedIds.push(r.id); if (r.type === 'tomb') stats.removed++;
     }
     if (rmeta && rmeta.meta && rmeta.meta.sig && (!vault.meta || newer(rmeta.meta, vault.meta))) {
       const cand = { ...vault, name: rmeta.name, hint: rmeta.hint, header: rmeta.header, meta: rmeta.meta };
       if (await VN.verifyMeta(session, cand)) {
         vault.name = cand.name; vault.hint = cand.hint; vault.header = cand.header; vault.meta = cand.meta;
-        seen(cand.meta.mt); stats.metaChanged = true; await ctx.saveVault();
+        if (cand.meta.mt > lim) await touchMeta(ctx); else seen(cand.meta.mt);
+        stats.metaChanged = true; await ctx.saveVault();
       } else stats.rejected++;
     }
     return stats;
@@ -114,6 +143,7 @@ const Sync = (() => {
   // attachments as one file each, so a small change uploads a small file.
   async function runFiles(ctx, remote, baseKey) {
     const { store, vault } = ctx, te = new TextEncoder(), td = new TextDecoder();
+    await settle(ctx);
     for (let attempt = 0; attempt < 4; attempt++) {
       const { index, rev } = await remote.readIndex();
       if (index && (index.format !== 'vaultnotes-sync' || index.vaultId !== vault.id)) throw new Error('The sync folder holds something other than this vault.');
@@ -194,6 +224,6 @@ const Sync = (() => {
     return take.length;
   }
 
-  return { put, tomb, touchMeta, migrate, mergeRemote, recordBase, runFiles, importItems, keyOf, newer, tick };
+  return { put, tomb, touchMeta, migrate, mergeRemote, recordBase, runFiles, importItems, keyOf, newer, tick, time, now, known, skew, settle };
 })();
 if (typeof module !== 'undefined') module.exports = Sync;
