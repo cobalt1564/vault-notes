@@ -163,6 +163,40 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const forged = JSON.parse(remote.files.get('index')); forged.meta.rec.mt += 1e6; remote.files.set('index', JSON.stringify(forged)); await A.sync(remote); await VN.recOpen(A.vault, code); assert.notStrictEqual(A.vault.rec.mt, forged.meta.rec.mt);
     A.vault.rec = await VN.recSet(A.ctx.session, null, Sync.tick(), 'aaaa'); await A.sync(remote); await B.sync(remote); assert.strictEqual(B.vault.rec.box, null); }
 
+  // combining edits to different parts of one note
+  { const mv = await VN.createVault('Parts', PASS, { iter: 1000 }), mr = memRemote();
+    const dev = async name => { const store = memStore(), vault = structuredClone(mv.vault), session = await VN.openVault(vault, PASS, mv.vault.sk), c = { store, vault, session, device: name, saveVault: async () => {} }; await Sync.migrate(c);
+      const o = { c, store, get: async id => VN.openJSON(session, await store.get(id)), sync: () => Sync.runFiles(c, mr, 'dropbox'),
+        save: async (id, change, old) => { const r = await store.get(id), was = r ? await VN.openJSON(session, r) : null, n = was ? structuredClone(was) : { id, title: '', body: '', folder: '', tags: [], fields: [], atts: [], created: 1, trashedAt: null }; change(n); n.updated = Date.now(); if (!old) Sync.stampParts(n, was, Sync.tick()); await sleep(2); await Sync.put(c, { id, type: 'note', ref: '', ...(await VN.sealJSON(session, id, 'note', n)) }); await sleep(2); },
+        vers: async id => { const out = []; for (const r of await store.byRef(id)) if (r.type === 'ver') out.push({ id: r.id, ...(await VN.openJSON(session, r)) }); return out; } }; return o; };
+    const P = await dev('pppp'), Q = await dev('qqqq'); Q.c.vault.meta = P.c.vault.meta;
+    const settle = async () => { for (let i = 0; i < 3; i++) { await P.sync(); await Q.sync(); } };
+    const agree = async id => { const a = await P.get(id), b = await Q.get(id); assert.deepStrictEqual({ ...a, pt: 0 }, { ...b, pt: 0 }); const w = mr.files.get('index'); await settle(); assert.strictEqual(mr.files.get('index'), w, 'quiet once agreed'); return a; };
+    await P.save('m', n => { n.title = 'Bank'; n.body = 'text'; n.tags = ['a', 'b']; n.atts = [{ id: 'f1', name: 'one' }]; n.fields = [{ label: 'user', value: 'u1' }, { label: 'pass', value: 'p1' }]; }); await settle();
+    // different parts: everything from both, no clash, whichever is later
+    await P.save('m', n => { n.body = 'text from P'; n.tags = ['b', 'c']; n.atts.push({ id: 'f2', name: 'two' }); }); await Q.save('m', n => { n.title = 'Bank (Q)'; n.tags = ['a', 'b', 'd']; n.atts = []; }); await settle();
+    let n = await agree('m'); assert.strictEqual(n.body, 'text from P'); assert.strictEqual(n.title, 'Bank (Q)'); assert.deepStrictEqual([...n.tags].sort(), ['b', 'c', 'd']); assert.deepStrictEqual(n.atts.map(x => x.id), ['f2'], 'a removal is not undone'); assert(!n.clash); assert.strictEqual((await P.vers('m')).length, 0);
+    // user name on one, password on the other: never mixed
+    await P.save('m', n => { n.fields[0].value = 'u-from-P'; }); await Q.save('m', n => { n.fields[1].value = 'p-from-Q'; n.folder = 'Money'; }); await settle(); n = await agree('m');
+    assert.deepStrictEqual(n.fields.map(f => f.value), ['u1', 'p-from-Q']); assert.strictEqual(n.folder, 'Money'); assert.deepStrictEqual(n.clash.parts, ['fields']); let vs = await P.vers('m'); assert.strictEqual(vs.length, 1); assert.strictEqual(vs[0].id, n.clash.ver); assert.deepStrictEqual(vs[0].note.fields.map(f => f.value), ['u-from-P', 'p1']); assert.deepStrictEqual((await Q.vers('m')).map(v => v.id), [n.clash.ver]);
+    // choosing on one device settles it on both, alongside an unrelated edit on the other
+    await P.save('m', n => { n.clash = { ...n.clash, done: Date.now() }; }); await Q.save('m', n => { n.body = 'more from Q'; }); await settle(); n = await agree('m'); assert(n.clash.done); assert.strictEqual(n.body, 'more from Q');
+    // to Trash on one, edited on the other: the edit wins; to Trash alone stays there
+    await P.save('m', n => { n.trashedAt = Date.now(); }); await Q.save('m', n => { n.body = 'still needed'; }); await settle(); n = await agree('m'); assert.strictEqual(n.trashedAt, null); assert.strictEqual(n.body, 'still needed');
+    await P.save('m', n => { n.trashedAt = Date.now(); }); await settle(); assert((await agree('m')).trashedAt); await P.save('m', n => { n.trashedAt = null; }); await settle();
+    // the same change made on both is no clash
+    await P.save('m', n => { n.title = 'Same'; }); await Q.save('m', n => { n.title = 'Same'; n.body = 'x'; }); await settle(); n = await agree('m'); assert.strictEqual(n.title, 'Same'); assert.strictEqual(n.body, 'x');
+    // an older version of the app saves without records: nothing is guessed, and nothing is lost
+    const lost = async () => { const cur = await agree('m'), all = [cur, ...(await P.vers('m')).map(v => v.note)]; return s => all.some(x => JSON.stringify(x).includes(s)); };
+    await P.save('m', n => { n.body = 'old app text'; }, true); await Q.save('m', n => { n.body = 'new app text'; }); await settle(); let kept = await lost(); assert(kept('old app text') && kept('new app text'));
+    await P.save('m', n => { n.body = 'old app again'; }, true); await P.save('m', n => { n.title = 'then the new app'; }); await Q.save('m', n => { n.body = 'Q wrote too'; }); await settle(); kept = await lost(); assert(kept('old app again') && kept('Q wrote too') && kept('then the new app'));
+    // notes from before this version, first edited with it
+    await P.save('o', n => { n.title = 'Old'; n.body = 'b'; }, true); await settle(); await P.save('o', n => { n.title = 'Old, retitled'; }); await Q.save('o', n => { n.body = 'b, longer'; }); await settle(); n = await agree('o'); assert.strictEqual(n.title, 'Old, retitled'); assert.strictEqual(n.body, 'b, longer');
+    // many random edits: both devices always end the same, and every text ever written on the last round is somewhere
+    let seed = 7; const rnd = k => (seed = (seed * 1103515245 + 12345) % 2147483648) % k;
+    for (let round = 0; round < 25; round++) { const wrote = [], start = await P.get('o'); for (const d of [P, Q]) for (let i = rnd(3); i > 0; i--) { const t = 'r' + round + d.c.device + i; wrote.push([d, t]); await d.save('o', n => { const w = rnd(5); if (w === 0) n.title = t; else if (w === 1) n.body = t; else if (w === 2) n.tags = [...n.tags.slice(rnd(2)), t]; else if (w === 3) n.fields = [{ label: 'x', value: t }]; else n.folder = t; }); }
+      const last = {}; for (const [d] of wrote) last[d.c.device] = await d.get('o'); await settle(); const cur = await agree('o'), all = JSON.stringify([cur, ...(await P.vers('o')).map(v => v.note)]); for (const o of Object.values(last)) for (const k of ['title', 'body', 'folder']) assert(!o[k] || o[k] === start[k] || all.includes(JSON.stringify(o[k])), 'round ' + round + ' lost ' + k + ' ' + o[k]); } }
+
   // 13. a device whose clock is a year fast
   const real = Date.now, YEAR = 365 * 864e5, load = () => { delete require.cache[require.resolve('./sync.js')]; return require('./sync.js'); };
   const v13 = await VN.createVault('Clocks', PASS, { iter: 1000 });

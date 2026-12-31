@@ -4,7 +4,15 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.33.0, with the relay switched on.
+**Release status:** the live web app is at 0.34.0, with the relay switched on.
+
+## 0.34.0 (31 Dec 2026) Changes from two devices are combined
+- When a note was changed on two devices before they synced, changes to different parts are now both kept: for example a new title on one and new text on the other. Tags and files added or removed on either side are combined one by one.
+- If the same part changed on both, you see the later one and the note asks you to choose: keep it, use the other one, or for text keep both. The other version stays in History whatever you pick.
+- Sensitive fields count as one part, so one device's user name is never mixed with the other's password.
+- A note moved to Trash on one device but edited on the other comes back.
+- If a sync arrives while you are typing, changes to other parts come in without disturbing your text. Before, saving put those parts back as they were.
+- Needs this version on both devices. With an older version, or a note last saved by one, the later note is kept whole and the other goes to History, as before.
 
 ## 0.33.0 (31 Dec 2026) Photos are cleaned when added
 - Photos added to a note have their hidden details (where, when and on what they were taken) removed first. JPEG, PNG and WebP keep exactly the same picture; HEIC and a few others are redrawn as JPEG. GIFs and drawings are left alone.

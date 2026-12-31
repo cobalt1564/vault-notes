@@ -1,4 +1,4 @@
-// What can be put in a note, in a real browser: photos are cleaned on the way in.
+// What can be put in a note, in a real browser: photos are cleaned on the way in; a part changed on two devices is chosen between.
 const { chromium } = require('/opt/npm-tools/node_modules/playwright');
 const fs = require('fs'), http = require('http'), path = require('path'), assert = require('assert');
 (async () => {
@@ -29,6 +29,27 @@ open(os.path.join(d, 'broken.jpg'), 'w').write('not a picture'); open(os.path.jo
   await p.click('#settings'); assert(await p.isChecked('#set-clean')); await p.uncheck('#set-clean'); await p.evaluate(() => document.querySelector('#modal-root').replaceChildren());
   if (!(await p.locator('#att-file').count())) await p.click('#ed-mode'); if (!(await p.isVisible('#ed-atts'))) await p.click('summary:has-text("Files and photos")');
   await add(['holiday.jpg']); h = await held(); assert(Buffer.from(h[h.length - 1].bytes).equals(raw('holiday.jpg'))); step('the switch in Settings keeps photos exactly as they are');
+  // the same part changed on another device before syncing: the person is asked
+  const elsewhere = async (title, change, sinceTitle) => p.evaluate(async ([title, change]) => {
+    // plays the part of a second device: takes the note as last agreed, changes it there, and hands it over
+    const c = ctx(), rec = await Store.get([...S.notes.values()].find(n => n.title === title).id), base = await VN.openJSON(S.session, rec); window.__agreed = window.__agreed || {}; if (!change) { S.vault.sync = { base: { t: Object.fromEntries((await Store.manifest(S.vault.id)).map(m => [m.id, Sync.keyOf(m)])) } }; window.__agreed[rec.id] = base; return; }
+    const was = window.__agreed[rec.id], n = structuredClone(was); Object.assign(n, change); n.updated = Date.now(); const t = Sync.tick(); Sync.stampParts(n, was, t);
+    const r = { id: rec.id, vaultId: S.vault.id, type: 'note', ref: '', mt: Sync.tick(), dv: 'other', ...(await VN.sealJSON(S.session, rec.id, 'note', n)) }; r.sig = await VN.signItem(S.session, r);
+    const st = await Sync.mergeRemote(c, null, [r], 't', async () => null); await afterPull(st);
+  }, [title, change]);
+  const edit = async (t, body) => { if (!(await p.isVisible('#list .item'))) await p.click('#ed-back'); await p.click('#list .item:has-text("' + t + '")'); await p.click('#ed-mode'); await p.fill('#ed-body', body); await sleep(100); await saved(); };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  await p.click('#ed-back'); await p.click('#new-note'); await p.fill('#ed-title', 'Plan'); await p.fill('#ed-body', 'agreed text'); await saved(); await elsewhere('Plan');
+  await edit('Plan', 'typed here'); await elsewhere('Plan', { body: 'typed there', folder: 'Trips' });
+  await p.waitForSelector('#ed-clash'); assert(/The text changed on two devices/.test(await p.textContent('#ed-clash'))); assert.strictEqual(await p.inputValue('#ed-body'), 'typed there'); assert.strictEqual(await p.inputValue('#ed-folder'), 'Trips');
+  if (process.env.SHOT) { await p.click('#ed-choose'); await p.waitForSelector('#clash-other'); await p.screenshot({ path: 'shots/clash.png' }); await p.click('text=Decide later'); }
+  await p.click('#ed-choose'); assert((await p.textContent('#clash-text')).includes('here')); await p.click('#clash-other'); await p.waitForFunction(() => !document.querySelector('#ed-clash')); assert.strictEqual(await p.inputValue('#ed-body'), 'typed here'); assert.strictEqual(await p.inputValue('#ed-folder'), 'Trips', 'the other device\'s folder stays');
+  await saved(); await p.click('#ed-history'); await p.waitForSelector('.vlist button'); assert.strictEqual(await p.locator('.vlist button').count() >= 2, true); await p.click('text=Close'); step('when one part changed on two devices you choose, and the other stays in History');
+  await elsewhere('Plan'); await edit('Plan', 'here again'); await elsewhere('Plan', { body: 'there again' }); await p.click('#ed-choose'); await p.click('#clash-both'); await p.waitForFunction(() => /there again[\s\S]*here again/.test(document.querySelector('#ed-body').value)); step('or keeps both texts');
+  // a sync landing while typing: other parts come in, the text being typed and the cursor stay
+  await saved(); await elsewhere('Plan'); await p.evaluate(() => { clearTimeout(E.timer); window.__save = saveCurrent; }); await p.focus('#ed-body'); await p.evaluate(() => { const b = document.querySelector('#ed-body'); b.value = 'still typing this'; b.dispatchEvent(new Event('input')); clearTimeout(E.timer); b.setSelectionRange(5, 5); });
+  await elsewhere('Plan', { title: 'Plan B', tags: ['new'] }); assert.strictEqual(await p.inputValue('#ed-title'), 'Plan B'); assert.strictEqual(await p.inputValue('#ed-body'), 'still typing this'); assert.deepStrictEqual(await p.evaluate(() => [document.activeElement.id, document.activeElement.selectionStart]), ['ed-body', 5]);
+  await p.evaluate(() => saveCurrent()); assert.deepStrictEqual(await p.evaluate(() => { const n = [...S.notes.values()].find(n => n.title === 'Plan B'); return [n.body, n.tags]; }), ['still typing this', ['new']]); step('a sync that lands while typing brings in the other parts and leaves the typing alone');
   // MORE
   assert.deepStrictEqual(errors, []); console.log('ALL ITEM TESTS PASSED'); await browser.close(); server.close(); process.exit(0);
 })().catch(e => { console.error('FAIL', e.message, (e.stack.split('\n').filter(l => /test-/.test(l))[0])); process.exit(1); });

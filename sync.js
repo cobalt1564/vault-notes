@@ -21,6 +21,69 @@ const Sync = (() => {
   const seen = mt => { if (mt > clock) clock = mt; };
   const keyOf = r => r.mt + ':' + r.dv;
   const newer = (a, b) => a.mt !== b.mt ? a.mt > b.mt : String(a.dv) > String(b.dv);
+  // ---- combining two versions of one note ----
+  // A note is made of parts. Every save records, inside the encrypted note, when each part last changed (`pt`), so when two devices
+  // changed the same note, changes to different parts can both be kept. Things that belong together are one part, so one device's
+  // user name can never end up with the other's password.
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const ONE = ['title', 'body', 'folder', 'fields', 'trashedAt'], SETS = { tags: x => String(x), atts: x => String(x.id) }, SKIP = ['id', 'pt', 'created', 'updated', 'clash'];
+  const partsOf = (...ns) => [...new Set([...ONE, ...ns.flatMap(n => Object.keys(n))])].filter(k => !SETS[k] && !SKIP.includes(k));
+  const none = v => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
+  const same = (a, b) => (none(a) && none(b)) || eq(a, b);
+  // A mark of the whole note, so that a save by an older version of the app, which carries the records along without updating them, is noticed.
+  const mark = n => { const t = JSON.stringify(Object.keys(n).filter(k => !['pt', 'updated', 'clash'].includes(k)).sort().map(k => [k, n[k]])); let a = 0xdeadbeef, b = 0x41c6ce57;
+    for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } return (a >>> 0).toString(36) + (b >>> 0).toString(36); };
+  const sound = n => !!(n && n.pt && n.pt._ === mark(n));
+  // called on every save: `was` is the note as it was before (or null for a new one)
+  function stampParts(note, was, t) {
+    const old = !was ? {} : sound(was) ? was.pt : { ...(was.pt || {}), ...Object.fromEntries(partsOf(was).map(k => [k, was.updated || 0])) }, pt = { ...old };      // without records, every part is as old as the note's last save
+    for (const k of partsOf(note, was || {})) if (!was || !same(note[k], was[k])) pt[k] = t;
+    for (const k of Object.keys(SETS)) {
+      const id = SETS[k], a = new Set(((was && was[k]) || []).map(id)), b = new Set((note[k] || []).map(id)), gone = { ...((pt['-' + k]) || {}) }, came = { ...((pt['+' + k]) || {}) };
+      for (const x of b) if (!a.has(x)) { came[x] = t; delete gone[x]; }
+      for (const x of a) if (!b.has(x)) { gone[x] = t; delete came[x]; }
+      const cap = o => Object.fromEntries(Object.entries(o).sort((x, y) => y[1] - x[1]).slice(0, 200));
+      pt['-' + k] = cap(gone); pt['+' + k] = cap(came);
+    }
+    note.pt = pt; pt._ = mark(note); return note;
+  }
+  // Two versions of one note, `a` being the later. `since` is when both devices last agreed on it (0 if not known).
+  // Resolves to { note, both: [parts changed on both] }. For a part changed on both the later version's is used and the caller keeps the other.
+  // Returns null when it cannot tell what changed, as with a note last saved by a version of the app that did not record parts.
+  function combine(a, b, since) {
+    if (!sound(a) || !sound(b) || !since) return null;
+    const out = { ...a, pt: { ...a.pt } }, both = [];
+    for (const k of partsOf(a, b)) {
+      const ta = a.pt[k] || 0, tb = b.pt[k] || 0;
+      if (same(a[k], b[k])) { out.pt[k] = Math.max(ta, tb); continue; }
+      if (k === 'trashedAt' && a[k] && b[k]) continue;
+      const ca = ta > since, cb = tb > since;
+      if (cb && !ca) { if (b[k] === undefined) delete out[k]; else out[k] = b[k]; out.pt[k] = tb; }
+      else if (ca && cb) both.push(k);
+      else if (!ca && !cb) return null;           // they differ, yet neither says it changed: the records do not add up
+    }
+    for (const k of Object.keys(SETS)) {
+      const id = SETS[k], all = new Map(); for (const x of [...(a[k] || []), ...(b[k] || [])]) if (!all.has(id(x))) all.set(id(x), x);
+      const m = (n, s) => (n.pt && n.pt[s + k]) || {}, inA = new Set((a[k] || []).map(id)), inB = new Set((b[k] || []).map(id));
+      out[k] = [...all].filter(([i]) => {
+        if (inA.has(i) && inB.has(i)) return true;
+        const without = inA.has(i) ? b : a, holder = inA.has(i) ? a : b;
+        const goneAt = m(without, '-')[i] || 0, cameAt = m(holder, '+')[i] || 0;
+        return !(goneAt > since && goneAt >= cameAt);        // taken off on one side since they agreed, and not put back later on the other
+      }).map(e => e[1]);
+      for (const s of ['+', '-']) { const j = { ...m(a, s) }; for (const [i, t] of Object.entries(m(b, s))) j[i] = Math.max(j[i] || 0, t); out.pt[s + k] = j; }
+    }
+    if (out.trashedAt && both.length === 0 && !(a.trashedAt && b.trashedAt)) {      // moved to Trash on one side, edited on the other: the edit shows it is still wanted
+      const edited = a.trashedAt ? b : a; if (partsOf(edited).some(k => k !== 'trashedAt' && (edited.pt[k] || 0) > since)) out.trashedAt = null;
+    }
+    out.created = Math.min(a.created || Infinity, b.created || Infinity); if (!isFinite(out.created)) delete out.created;
+    out.updated = Math.max(a.updated || 0, b.updated || 0);
+    if (a.clash || b.clash) { const c = [a.clash, b.clash].filter(Boolean).sort((x, y) => (y.at || 0) - (x.at || 0) || (y.done || 0) - (x.done || 0)); out.clash = c[0]; }
+    out.pt._ = mark(out);
+    return { note: out, both };
+  }
+  // so that edits made after opening the app sort after everything already here, even if another device's clock is a little ahead
+  async function wake(ctx) { for (const m of await ctx.store.manifest(ctx.vault.id)) if (m.mt < now() + AHEAD) seen(m.mt); }
   const SEG_LIMIT = 30, SEG_BYTES = 4 * 1024 * 1024;
 
   // ---- local writes: every stored item gets a signed change stamp ----
@@ -90,7 +153,7 @@ const Sync = (() => {
     const { store, vault, session } = ctx; await settle(ctx);
     const lim = known() ? now() + AHEAD : Infinity;
     const base = (vault.sync && vault.sync.base && vault.sync.base[baseKey]) || null;
-    const stats = { pulled: 0, removed: 0, conflicts: 0, rejected: 0, pushed: 0, metaChanged: false, changedIds: [], fixed: 0 };
+    const stats = { pulled: 0, removed: 0, conflicts: 0, rejected: 0, pushed: 0, metaChanged: false, changedIds: [], fixed: 0, combined: 0 };
     const lm = new Map((await store.manifest(vault.id)).map(m => [m.id, m]));
     const keepConflict = async rec => {
       if (!rec || rec.type !== 'note') return;
@@ -99,6 +162,20 @@ const Sync = (() => {
       if (lm.has(id) || await store.get(id)) return;
       const ver = await put(ctx, { id, type: 'ver', ref: rec.id, ...(await VN.sealJSON(session, id, 'ver', { at: Math.min(rec.mt, now()), note: obj, conflict: true })) });
       lm.set(id, ver); stats.conflicts++;
+    };
+    // Both sides changed this note. Keep both sets of changes where they are to different parts; where they are to the same part, the
+    // later one is shown, the other is kept in History, and the note is marked so the person can choose.
+    const merge = async (l, held, full, remoteLater) => {
+      let mine, theirs; try { mine = await VN.openJSON(session, held); theirs = await VN.openJSON(session, full); } catch (e) { return false; }
+      const [a, b, bRec] = remoteLater ? [theirs, mine, held] : [mine, theirs, full];
+      if (a.kind === 'keys') return false;
+      const was = base && base[l.id] ? +String(base[l.id]).split(':')[0] : 0, r = combine(a, b, was); if (!r) return false;
+      if (r.both.length) { await keepConflict(bRec); r.note.clash = { ver: await VN.conflictId(bRec.id, bRec.mt, bRec.dv), parts: r.both, at: Math.min(bRec.mt, now()) }; }
+      // Two devices combining the same pair get the same contents under different stamps; the next sync sees they are equal and settles on one.
+      if (!r.both.length && eq({ ...r.note, pt: 0, updated: 0 }, { ...a, pt: 0, updated: 0 })) return remoteLater ? 'take' : 'keep';
+      const rec = { id: l.id, type: 'note', ref: '', ...(await VN.sealJSON(session, l.id, 'note', r.note)) };
+      await put(ctx, rec); lm.set(l.id, rec); stats.combined++; if (!r.both.length) stats.pulled++; stats.changedIds.push(l.id); if (r.both.length) stats.clashed = (stats.clashed || 0) + 1;
+      return 'done';
     };
     for (const r of entries) {
       if (!(r.mt > 0) || !r.dv) { stats.rejected++; continue; }
@@ -114,8 +191,12 @@ const Sync = (() => {
       if (!late) seen(r.mt);
       const held = l ? await store.get(r.id) : null, same = sameItem(held, full);
       if (same && (late || !remoteWins)) continue;
-      if (!remoteWins) { await keepConflict(full); continue; }
-      if (clash && !same) await keepConflict(held);
+      if (clash && !same) {
+        const how = await merge(l, held, full, remoteWins);
+        if (how === 'done' || how === 'keep') continue;
+        if (how !== 'take') await keepConflict(remoteWins ? held : full);
+      }
+      if (!remoteWins) continue;
       const { n, seg, ...clean } = full;
       if (late) { await put(ctx, clean); stats.fixed++; } else await store.put(clean);
       lm.set(r.id, clean);
@@ -228,6 +309,6 @@ const Sync = (() => {
     return take.length;
   }
 
-  return { put, tomb, touchMeta, migrate, mergeRemote, recordBase, runFiles, importItems, keyOf, newer, tick, time, now, known, skew, settle };
+  return { put, tomb, touchMeta, migrate, mergeRemote, recordBase, runFiles, importItems, keyOf, newer, tick, time, now, known, skew, settle, stampParts, combine, wake, partsOf, same };
 })();
 if (typeof module !== 'undefined') module.exports = Sync;

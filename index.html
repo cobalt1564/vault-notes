@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KH0cpG0hT6WuUtXi9tiM6n3Pm44CEa5zOR2JJWKgMA4=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-ZKC4DujIkNnyypqAzZFJrdxuPdGJ29RAl271jyR6ooM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-zuvMZYSf5C1m9EUWM8ZCXT2Xg0Y/33glKoATV0JtGLY=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KH0cpG0hT6WuUtXi9tiM6n3Pm44CEa5zOR2JJWKgMA4=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-FAe0LPYNZTBDFci/ZuvDP/2dvrxBEmCO2f6ADq89IxY=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-tJxg2aqydYGs6U2Kp8n5MyvtLaoIhyYhGpq1Ftk+2KA=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -585,6 +585,69 @@ const Sync = (() => {
   const seen = mt => { if (mt > clock) clock = mt; };
   const keyOf = r => r.mt + ':' + r.dv;
   const newer = (a, b) => a.mt !== b.mt ? a.mt > b.mt : String(a.dv) > String(b.dv);
+  // ---- combining two versions of one note ----
+  // A note is made of parts. Every save records, inside the encrypted note, when each part last changed (`pt`), so when two devices
+  // changed the same note, changes to different parts can both be kept. Things that belong together are one part, so one device's
+  // user name can never end up with the other's password.
+  const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const ONE = ['title', 'body', 'folder', 'fields', 'trashedAt'], SETS = { tags: x => String(x), atts: x => String(x.id) }, SKIP = ['id', 'pt', 'created', 'updated', 'clash'];
+  const partsOf = (...ns) => [...new Set([...ONE, ...ns.flatMap(n => Object.keys(n))])].filter(k => !SETS[k] && !SKIP.includes(k));
+  const none = v => v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length);
+  const same = (a, b) => (none(a) && none(b)) || eq(a, b);
+  // A mark of the whole note, so that a save by an older version of the app, which carries the records along without updating them, is noticed.
+  const mark = n => { const t = JSON.stringify(Object.keys(n).filter(k => !['pt', 'updated', 'clash'].includes(k)).sort().map(k => [k, n[k]])); let a = 0xdeadbeef, b = 0x41c6ce57;
+    for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); } return (a >>> 0).toString(36) + (b >>> 0).toString(36); };
+  const sound = n => !!(n && n.pt && n.pt._ === mark(n));
+  // called on every save: `was` is the note as it was before (or null for a new one)
+  function stampParts(note, was, t) {
+    const old = !was ? {} : sound(was) ? was.pt : { ...(was.pt || {}), ...Object.fromEntries(partsOf(was).map(k => [k, was.updated || 0])) }, pt = { ...old };      // without records, every part is as old as the note's last save
+    for (const k of partsOf(note, was || {})) if (!was || !same(note[k], was[k])) pt[k] = t;
+    for (const k of Object.keys(SETS)) {
+      const id = SETS[k], a = new Set(((was && was[k]) || []).map(id)), b = new Set((note[k] || []).map(id)), gone = { ...((pt['-' + k]) || {}) }, came = { ...((pt['+' + k]) || {}) };
+      for (const x of b) if (!a.has(x)) { came[x] = t; delete gone[x]; }
+      for (const x of a) if (!b.has(x)) { gone[x] = t; delete came[x]; }
+      const cap = o => Object.fromEntries(Object.entries(o).sort((x, y) => y[1] - x[1]).slice(0, 200));
+      pt['-' + k] = cap(gone); pt['+' + k] = cap(came);
+    }
+    note.pt = pt; pt._ = mark(note); return note;
+  }
+  // Two versions of one note, `a` being the later. `since` is when both devices last agreed on it (0 if not known).
+  // Resolves to { note, both: [parts changed on both] }. For a part changed on both the later version's is used and the caller keeps the other.
+  // Returns null when it cannot tell what changed, as with a note last saved by a version of the app that did not record parts.
+  function combine(a, b, since) {
+    if (!sound(a) || !sound(b) || !since) return null;
+    const out = { ...a, pt: { ...a.pt } }, both = [];
+    for (const k of partsOf(a, b)) {
+      const ta = a.pt[k] || 0, tb = b.pt[k] || 0;
+      if (same(a[k], b[k])) { out.pt[k] = Math.max(ta, tb); continue; }
+      if (k === 'trashedAt' && a[k] && b[k]) continue;
+      const ca = ta > since, cb = tb > since;
+      if (cb && !ca) { if (b[k] === undefined) delete out[k]; else out[k] = b[k]; out.pt[k] = tb; }
+      else if (ca && cb) both.push(k);
+      else if (!ca && !cb) return null;           // they differ, yet neither says it changed: the records do not add up
+    }
+    for (const k of Object.keys(SETS)) {
+      const id = SETS[k], all = new Map(); for (const x of [...(a[k] || []), ...(b[k] || [])]) if (!all.has(id(x))) all.set(id(x), x);
+      const m = (n, s) => (n.pt && n.pt[s + k]) || {}, inA = new Set((a[k] || []).map(id)), inB = new Set((b[k] || []).map(id));
+      out[k] = [...all].filter(([i]) => {
+        if (inA.has(i) && inB.has(i)) return true;
+        const without = inA.has(i) ? b : a, holder = inA.has(i) ? a : b;
+        const goneAt = m(without, '-')[i] || 0, cameAt = m(holder, '+')[i] || 0;
+        return !(goneAt > since && goneAt >= cameAt);        // taken off on one side since they agreed, and not put back later on the other
+      }).map(e => e[1]);
+      for (const s of ['+', '-']) { const j = { ...m(a, s) }; for (const [i, t] of Object.entries(m(b, s))) j[i] = Math.max(j[i] || 0, t); out.pt[s + k] = j; }
+    }
+    if (out.trashedAt && both.length === 0 && !(a.trashedAt && b.trashedAt)) {      // moved to Trash on one side, edited on the other: the edit shows it is still wanted
+      const edited = a.trashedAt ? b : a; if (partsOf(edited).some(k => k !== 'trashedAt' && (edited.pt[k] || 0) > since)) out.trashedAt = null;
+    }
+    out.created = Math.min(a.created || Infinity, b.created || Infinity); if (!isFinite(out.created)) delete out.created;
+    out.updated = Math.max(a.updated || 0, b.updated || 0);
+    if (a.clash || b.clash) { const c = [a.clash, b.clash].filter(Boolean).sort((x, y) => (y.at || 0) - (x.at || 0) || (y.done || 0) - (x.done || 0)); out.clash = c[0]; }
+    out.pt._ = mark(out);
+    return { note: out, both };
+  }
+  // so that edits made after opening the app sort after everything already here, even if another device's clock is a little ahead
+  async function wake(ctx) { for (const m of await ctx.store.manifest(ctx.vault.id)) if (m.mt < now() + AHEAD) seen(m.mt); }
   const SEG_LIMIT = 30, SEG_BYTES = 4 * 1024 * 1024;
 
   // ---- local writes: every stored item gets a signed change stamp ----
@@ -654,7 +717,7 @@ const Sync = (() => {
     const { store, vault, session } = ctx; await settle(ctx);
     const lim = known() ? now() + AHEAD : Infinity;
     const base = (vault.sync && vault.sync.base && vault.sync.base[baseKey]) || null;
-    const stats = { pulled: 0, removed: 0, conflicts: 0, rejected: 0, pushed: 0, metaChanged: false, changedIds: [], fixed: 0 };
+    const stats = { pulled: 0, removed: 0, conflicts: 0, rejected: 0, pushed: 0, metaChanged: false, changedIds: [], fixed: 0, combined: 0 };
     const lm = new Map((await store.manifest(vault.id)).map(m => [m.id, m]));
     const keepConflict = async rec => {
       if (!rec || rec.type !== 'note') return;
@@ -663,6 +726,20 @@ const Sync = (() => {
       if (lm.has(id) || await store.get(id)) return;
       const ver = await put(ctx, { id, type: 'ver', ref: rec.id, ...(await VN.sealJSON(session, id, 'ver', { at: Math.min(rec.mt, now()), note: obj, conflict: true })) });
       lm.set(id, ver); stats.conflicts++;
+    };
+    // Both sides changed this note. Keep both sets of changes where they are to different parts; where they are to the same part, the
+    // later one is shown, the other is kept in History, and the note is marked so the person can choose.
+    const merge = async (l, held, full, remoteLater) => {
+      let mine, theirs; try { mine = await VN.openJSON(session, held); theirs = await VN.openJSON(session, full); } catch (e) { return false; }
+      const [a, b, bRec] = remoteLater ? [theirs, mine, held] : [mine, theirs, full];
+      if (a.kind === 'keys') return false;
+      const was = base && base[l.id] ? +String(base[l.id]).split(':')[0] : 0, r = combine(a, b, was); if (!r) return false;
+      if (r.both.length) { await keepConflict(bRec); r.note.clash = { ver: await VN.conflictId(bRec.id, bRec.mt, bRec.dv), parts: r.both, at: Math.min(bRec.mt, now()) }; }
+      // Two devices combining the same pair get the same contents under different stamps; the next sync sees they are equal and settles on one.
+      if (!r.both.length && eq({ ...r.note, pt: 0, updated: 0 }, { ...a, pt: 0, updated: 0 })) return remoteLater ? 'take' : 'keep';
+      const rec = { id: l.id, type: 'note', ref: '', ...(await VN.sealJSON(session, l.id, 'note', r.note)) };
+      await put(ctx, rec); lm.set(l.id, rec); stats.combined++; if (!r.both.length) stats.pulled++; stats.changedIds.push(l.id); if (r.both.length) stats.clashed = (stats.clashed || 0) + 1;
+      return 'done';
     };
     for (const r of entries) {
       if (!(r.mt > 0) || !r.dv) { stats.rejected++; continue; }
@@ -678,8 +755,12 @@ const Sync = (() => {
       if (!late) seen(r.mt);
       const held = l ? await store.get(r.id) : null, same = sameItem(held, full);
       if (same && (late || !remoteWins)) continue;
-      if (!remoteWins) { await keepConflict(full); continue; }
-      if (clash && !same) await keepConflict(held);
+      if (clash && !same) {
+        const how = await merge(l, held, full, remoteWins);
+        if (how === 'done' || how === 'keep') continue;
+        if (how !== 'take') await keepConflict(remoteWins ? held : full);
+      }
+      if (!remoteWins) continue;
       const { n, seg, ...clean } = full;
       if (late) { await put(ctx, clean); stats.fixed++; } else await store.put(clean);
       lm.set(r.id, clean);
@@ -792,7 +873,7 @@ const Sync = (() => {
     return take.length;
   }
 
-  return { put, tomb, touchMeta, migrate, mergeRemote, recordBase, runFiles, importItems, keyOf, newer, tick, time, now, known, skew, settle };
+  return { put, tomb, touchMeta, migrate, mergeRemote, recordBase, runFiles, importItems, keyOf, newer, tick, time, now, known, skew, settle, stampParts, combine, wake, partsOf, same };
 })();
 
 // Dropbox as a sync folder. Uses Dropbox's sign-in for apps with no server (PKCE, no app secret),
@@ -1730,7 +1811,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.33.0';
+const APP_VERSION = '0.34.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1920,7 +2001,7 @@ const Bio = {
 // ---------- state ----------
 const S = { view: 'picker', vaults: [], durable: true, vault: null, session: null, notes: new Map(), filter: { kind: 'all' }, q: '', pane: 'list', pin: null, lastActive: Date.now(), lastSnap: new Map(), newSK: null, askSK: false, argon: false, sk: null, skKey: null, usePass: false, bioTries: 0, unsynced: false, syncing: false, syncTimer: null, dbx: null, pendingDbx: null, pendingPeer: null, backupDirty: false, backupTimer: null, backingUp: false };
 const E = { note: null, savedKey: null, savedJSON: null, isNew: false, timer: null, chain: Promise.resolve(), mode: 'edit' };
-const contentKey = n => JSON.stringify({ ...n, updated: 0 });
+const contentKey = n => JSON.stringify({ ...n, updated: 0, pt: 0 });
 const DEVICE = (() => {
   const make = () => [...VN.rand(6)].map(x => x.toString(16).padStart(2, '0')).join('');
   try { let d = localStorage.getItem('vn-device'); if (!d) { d = make(); localStorage.setItem('vn-device', d); } return d; } catch (e) { return make(); }
@@ -2060,7 +2141,7 @@ async function doSave() {
   if (contentKey(n) === E.savedKey) return;
   if (!E.isNew && Date.now() - (S.lastSnap.get(n.id) || 0) > SNAP_MS) { await snapshot(n.id, JSON.parse(E.savedJSON)); S.lastSnap.set(n.id, Date.now()); }
   if (E.isNew) S.lastSnap.set(n.id, Date.now());   // a brand-new note starts collecting versions after its first few minutes
-  n.updated = Date.now();
+  n.updated = Date.now(); Sync.stampParts(n, E.isNew ? null : JSON.parse(E.savedJSON), Sync.tick());
   const copy = structuredClone(n);
   await persistNote(copy);
   E.isNew = false; E.savedKey = contentKey(copy); E.savedJSON = JSON.stringify(copy); S.notes.set(copy.id, copy);
@@ -2102,7 +2183,7 @@ async function enterVault(vault, session, sk) {
   if (await takeSK(vault, session, sk || vault.sk)) await Store.putVault(vault);
   S.vault = vault; S.session = session; S.filter = { kind: 'all' }; S.q = ''; S.pane = 'list'; S.lastActive = Date.now();
   E.note = null; E.savedKey = null; E.isNew = false; S.unsynced = true; S.dbx = null; await vsLoad();
-  await Sync.migrate(ctx());
+  await Sync.migrate(ctx()); await Sync.wake(ctx());
   if (vault.pendingImport) { try { await applyImport(); } catch (e) { toast('The held package could not be merged: ' + ((e && e.message) || 'unknown problem') + '.'); } }
   if (S.pendingDbx && S.pendingDbx.vaultId === vault.id) {       // this vault was just added from Dropbox: keep the connection, encrypted
     const p = S.pendingDbx; S.pendingDbx = null;
@@ -2442,7 +2523,7 @@ function renderList() {
   list.replaceChildren(...ns.map(n => h('button', { class: 'item', 'data-id': n.id, 'aria-current': String(!!E.note && E.note.id === n.id), onclick: () => openNote(n.id) },
     h('span', { class: 't', text: n.title || 'Untitled' }),
     h('span', { class: 's', text: n.body.split('\n').find(l => l.trim()) || (n.fields.length ? n.fields.length + ' sensitive field(s)' : 'No text') }),
-    h('span', { class: 'm' }, h('span', { text: [n.folder, n.tags.map(t => '#' + t).join(' '), n.atts.length ? n.atts.length + ' file' + (n.atts.length > 1 ? 's' : '') : ''].filter(Boolean).join(' · ') }), h('span', { text: fmtDate(n.updated) })))));
+    h('span', { class: 'm' }, h('span', { text: [n.clash && !n.clash.done && 'Changed on two devices', n.folder, n.tags.map(t => '#' + t).join(' '), n.atts.length ? n.atts.length + ' file' + (n.atts.length > 1 ? 's' : '') : ''].filter(Boolean).join(' · ') }), h('span', { text: fmtDate(n.updated) })))));
 }
 async function openNote(id) {
   await saveCurrent();
@@ -2607,10 +2688,11 @@ function renderEditor() {
       else { n.trashedAt = Date.now(); await saveCurrent(); E.note = null; toast('Moved to Trash. It stays there for ' + TRASH_DAYS + ' days.'); }
       S.pane = 'list'; $('#shell').dataset.pane = 'list'; renderNav(); renderList(); renderEditor();
     } }, 'Move to Trash'));
-  if (E.mode === 'read' || n.trashedAt) { ed.replaceChildren(bar, readView(n)); tickOtp(); return; }
+  const cb = clashBar(n);
+  if (E.mode === 'read' || n.trashedAt) { const v = readView(n); if (cb) v.prepend(cb); ed.replaceChildren(bar, v); tickOtp(); return; }
   const folders = [...new Set(live().map(x => x.folder).filter(Boolean))].sort();
   const body = h('textarea', { id: 'ed-body', placeholder: 'Write here. "- [ ] item" makes a tick box, "# Title" a heading.', 'aria-label': 'Note text', value: n.body, oninput: e => { n.body = e.target.value; touch(); } });
-  ed.replaceChildren(bar, h('div', { class: 'ebody' },
+  ed.replaceChildren(bar, h('div', { class: 'ebody' }, cb,
     h('input', { id: 'ed-title', placeholder: 'Title', 'aria-label': 'Title', value: n.title, autocomplete: 'off', oninput: e => { n.title = e.target.value; touch(); } }),
     h('div', { class: 'meta' },
       h('label', {}, 'Folder (use / for subfolders)', h('input', { id: 'ed-folder', list: 'folder-list', value: n.folder, placeholder: 'e.g. Home/Bills', autocomplete: 'off', oninput: e => { n.folder = cleanFolder(e.target.value); touch(); } })),
@@ -3129,6 +3211,33 @@ async function dropboxClient() {
   return S.dbx.client;
 }
 // After another device's changes arrive: refresh what is on screen without disturbing typing.
+// draws the editor again without losing the place of someone who is typing in it
+function redrawEditor() {
+  const el = document.activeElement, id = el && el.id, at = el && 'selectionStart' in el ? [el.selectionStart, el.selectionEnd] : null, body = $('.ebody'), top = body ? body.scrollTop : 0; renderEditor();
+  const next = id && document.getElementById(id); if (next) { next.focus({ preventScroll: true }); if (at && at[0] !== null) try { next.setSelectionRange(...at); } catch (e) {} } const b = $('.ebody'); if (b) b.scrollTop = top;
+}
+// ---------- one part of a note changed on two devices ----------
+const PART = { title: 'title', body: 'text', folder: 'folder', fields: 'sensitive fields', trashedAt: 'Trash' };
+const partNames = c => { const p = c.parts.map(k => PART[k] || 'details'); return p.length < 2 ? p.join('') : p.slice(0, -1).join(', ') + ' and ' + p[p.length - 1]; };
+const clashBar = n => (n.clash && !n.clash.done && !n.trashedAt ? h('div', { class: 'notice row', id: 'ed-clash', style: 'justify-content:space-between' }, h('span', { text: 'The ' + partNames(n.clash) + ' changed on two devices before they synced. You are seeing the later version.' }), h('button', { class: 'btn small', id: 'ed-choose', onclick: () => chooseVersion(n) }, 'Compare and choose')) : null);
+async function chooseVersion(n) {
+  await saveCurrent(); const c = n.clash, ver = (await loadVersions(n.id)).find(v => v.id === c.ver);
+  const settle = async () => { n.clash = { ...c, done: Date.now() }; await saveCurrent(); renderEditor(); renderList(); };
+  if (!ver) { toast('The other version is no longer in History, so there is nothing to compare.'); return settle(); }
+  const o = ver.note, has = k => c.parts.includes(k), short = v => (v ? '"' + v + '"' : 'empty');
+  const pick = await modal('Which one do you want?', close => h('div', { class: 'stack' },
+    has('body') ? [h('p', { class: 'small muted' }, h('ins', { text: 'Green' }), ' is only in the version you see now. ', h('del', { text: 'Red' }), ' is only in the other one, from ' + fmtDate(c.at) + '.'), h('pre', { id: 'clash-text' }, diffText(o.body || '', n.body || '').map(([k, v]) => (k === '=' ? document.createTextNode(v) : h(k === '+' ? 'ins' : 'del', { text: v }))))] : null,
+    ['title', 'folder'].filter(has).map(k => h('p', { class: 'small', text: (k === 'title' ? 'Title' : 'Folder') + ': now ' + short(n[k]) + ', other ' + short(o[k]) })),
+    has('fields') ? h('div', { class: 'stack small', id: 'clash-fields', style: 'gap:.25rem' }, diffOther({ ...n, fields: o.fields }, n).map(t => h('div', { text: t.replace(/ since: /, ' in the version you see now: ') }))) : null,
+    h('p', { class: 'small muted', text: 'Changes to other parts of the note were kept from both. Whichever you choose, the other stays in History.' }),
+    h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Decide later'), has('body') ? h('button', { class: 'btn', id: 'clash-both', onclick: () => close('both') }, 'Keep both texts') : null,
+      h('button', { class: 'btn', id: 'clash-other', onclick: () => close('other') }, 'Use the other one'), h('button', { class: 'btn primary', id: 'clash-this', onclick: () => close('this') }, 'Keep the one I see'))));
+  if (!pick) return;
+  if (pick !== 'this') { await snapshot(n.id, JSON.parse(E.savedJSON)); S.lastSnap.set(n.id, Date.now()); }
+  if (pick === 'other') for (const k of c.parts) { if (o[k] === undefined) delete n[k]; else n[k] = structuredClone(o[k]); }
+  if (pick === 'both') n.body = (n.body || '') + '\n\n--- From the other device, ' + fmtDate(c.at) + ' ---\n\n' + (o.body || '');
+  await settle(); toast(pick === 'this' ? 'Kept. The other version is in History.' : pick === 'other' ? 'Changed to the other version.' : 'Both texts are in the note.');
+}
 async function afterPull(st) {
   const openId = E.note && E.note.id, dirty = !!E.note && contentKey(E.note) !== E.savedKey;
   await loadNotes(false);
@@ -3137,9 +3246,14 @@ async function afterPull(st) {
     const cur = S.notes.get(openId);
     if (!cur) { if (!dirty) { E.note = null; S.pane = 'list'; const sh = $('#shell'); if (sh) sh.dataset.pane = 'list'; renderEditor(); toast('The note you had open was deleted on another device.'); } }
     else if (st.changedIds.includes(openId)) {
-      E.savedKey = contentKey(cur); E.savedJSON = JSON.stringify(cur);
+      const was = JSON.parse(E.savedJSON); E.savedKey = contentKey(cur); E.savedJSON = JSON.stringify(cur);
       if (!dirty) { E.note = structuredClone(cur); renderEditor(); }
-      else S.lastSnap.delete(openId);          // you kept typing: the other device's text goes into History on your next save
+      else {          // you kept typing: take the other device's changes to the parts you have not touched; anything you both changed goes into History on your next save
+        const n = E.note; let moved = false;
+        for (const k of Sync.partsOf(was, n, cur)) if (Sync.same(n[k], was[k]) && !Sync.same(n[k], cur[k])) { if (cur[k] === undefined) delete n[k]; else n[k] = structuredClone(cur[k]); moved = true; }
+        for (const [k, id] of [['tags', String], ['atts', x => x.id]]) { const w = new Set(was[k].map(id)), c = new Set(cur[k].map(id)), m = new Set(n[k].map(id)), next = [...n[k].filter(x => c.has(id(x)) || !w.has(id(x))), ...cur[k].filter(x => !m.has(id(x)) && !w.has(id(x)))]; if (!Sync.same(next, n[k])) { n[k] = structuredClone(next); moved = true; } }
+        n.clash = cur.clash; S.lastSnap.delete(openId); if (moved) redrawEditor();
+      }
     }
   }
   renderNav(); renderList();
