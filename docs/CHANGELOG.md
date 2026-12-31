@@ -4,7 +4,16 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.35.0, with the relay switched on.
+**Release status:** the live web app is at 0.36.0, with the relay switched on.
+
+## 0.36.0 (31 Dec 2026) Logins, cards and other item types
+- The + button beside New note adds a Login, Card, Bank account, Identity document, Wi-Fi network or Software licence, each with the right fields. Secret ones are hidden until you press Show, and everything has a Copy button.
+- **Login:** a button that makes a strong password, two-factor codes, an Open button for the website, and a note when the password is weak or used for another login too.
+- **Wi-Fi:** a QR code that lets a phone join by pointing its camera at it.
+- An existing note can be turned into one of these (Kind of item, at the bottom of the editor), keeping its text, fields and files.
+- Each kind you use gets its own entry in the side list. Search finds usernames, websites and other details that are not hidden, never the hidden ones.
+- Older versions of the app show these items as notes with sensitive fields, and nothing is lost if they are edited there.
+- The app cannot fill in websites for you or store passkeys for them; browsers do not let a web page do either.
 
 ## 0.35.0 (31 Dec 2026) Protection against future quantum computers
 - **Send and direct sync:** everything between two connected devices is now encrypted a second time with a key agreed by ML-KEM-768, a standard designed to withstand quantum computers. A recording made today would stay closed unless both layers are broken. Both devices need this version; otherwise the connection works as before and says so.

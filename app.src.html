@@ -155,19 +155,21 @@ details>.stack{margin-top:.7rem}
 .flist .z{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 progress{width:100%;height:.6rem;accent-color:var(--accent)}
 
+a.btn{text-decoration:none}
 /* phones */
 .stack,.card,.modal,.screen,.ebody,label{grid-template-columns:minmax(0,1fr)}      /* a long button must wrap, not widen its box */
 html{touch-action:manipulation}
 @supports (height:100dvh){html,body{height:100dvh}}
 @media (max-width:520px){
   .btn{white-space:normal;text-align:center}
+  .top input[type=search]{min-width:0}
   .modal{padding:.9rem;max-height:94%}
   .backdrop{padding:.6rem}
   .top{gap:.4rem;padding:.45rem .6rem}
   .top .vname{flex:1 1 0;min-width:3rem;max-width:none;order:0}
   .top .btn{order:1;padding:.45rem .7rem;font-size:.95rem}
   .top input[type=search]{order:2;flex:1 1 55%}
-  .top #new-note{order:2}
+  .top #new-note,.top #new-item{order:2}
   .ebar .status{order:9;flex-basis:100%;margin:0}
   .ebar{gap:.35rem}
   .ebody{padding:.75rem}
@@ -204,7 +206,7 @@ html{touch-action:manipulation}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.35.0';
+const APP_VERSION = '0.36.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -550,7 +552,7 @@ function saveCurrent() {
 function touch() { S.lastActive = Date.now(); syncCounts(); setStatus('Editing…'); clearTimeout(E.timer); E.timer = setTimeout(saveCurrent, 1200); }
 function syncCounts() {
   const n = E.note, a = $('#sum-fields'), b = $('#sum-atts'); if (!n) return;
-  if (a) a.textContent = 'Sensitive fields (' + n.fields.length + ')';
+  if (a) a.textContent = typeOf(n) ? typeOf(n).name + ' details' : 'Sensitive fields (' + n.fields.length + ')';
   if (b) b.textContent = 'Files and photos (' + n.atts.length + ')';
 }
 function setStatus(t) { const s = $('#ed-status'); if (s) s.textContent = t; }
@@ -872,7 +874,8 @@ function viewApp() {
     h('header', { class: 'top' },
       h('span', { class: 'vname', text: S.vault.name }),
       h('input', { type: 'search', id: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', value: S.q, oninput: e => { S.q = e.target.value; renderList(); } }),
-      h('button', { class: 'btn primary', id: 'new-note', onclick: newNote }, 'New note'),
+      h('button', { class: 'btn primary', id: 'new-note', onclick: () => newNote() }, 'New note'),
+      h('button', { class: 'btn primary', id: 'new-item', 'aria-label': 'New login, card or other item', title: 'New login, card, bank account, identity document, Wi-Fi or licence', onclick: newItem }, '+'),
       h('button', { class: 'btn small', id: 'sync-btn', hidden: true, title: 'Sync now', onclick: () => syncNow(true) }, 'Sync'),
       h('button', { class: 'btn small danger', id: 'backup-btn', hidden: true, onclick: resumeBackup }, 'Resume backup'),
       h('button', { class: 'btn small', id: 'to-files', title: 'Files, sending and tools. The vault stays open.', onclick: async () => { await saveCurrent(); S.view = 'files'; render(); } }, 'Files & tools'),
@@ -885,8 +888,9 @@ function visibleNotes() {
   const f = S.filter, q = S.q.trim().toLowerCase();
   let ns = f.kind === 'trash' ? [...S.notes.values()].filter(n => n.trashedAt) : live();
   if (f.kind === 'folder') ns = ns.filter(n => n.folder === f.value || n.folder.startsWith(f.value + '/'));
+  if (f.kind === 'type') ns = ns.filter(n => n.type === f.value);
   if (f.kind === 'tag') ns = ns.filter(n => n.tags.includes(f.value));
-  if (q) ns = ns.filter(n => [n.title, n.body, n.folder, n.tags.join(' '), n.fields.map(x => x.label).join(' '), n.atts.map(a => a.name).join(' ')].join('\n').toLowerCase().includes(q));
+  if (q) ns = ns.filter(n => [n.title, n.body, n.folder, n.tags.join(' '), n.fields.map(x => x.label + (x.open ? ' ' + x.value : '')).join(' '), (typeOf(n) || {}).name || '', n.atts.map(a => a.name).join(' ')].join('\n').toLowerCase().includes(q));
   return ns.sort((a, b) => b.updated - a.updated);
 }
 function renderNav() {
@@ -901,6 +905,7 @@ function renderNav() {
   const trash = [...S.notes.values()].filter(n => n.trashedAt).length;
   nav.replaceChildren(...[
     btn('All notes', ns.length, { kind: 'all' }),
+    Object.keys(TYPES).map(k => [k, ns.filter(n => n.type === k).length]).filter(x => x[1]).map(([k, c]) => btn(TYPES[k].name + (c === 1 ? '' : k === 'wifi' ? ' networks' : 's'), c, { kind: 'type', value: k })),
     folders.size ? h('h3', { text: 'Folders' }) : null,
     [...folders.keys()].sort().map(p => btn(matchMedia('(max-width:860px)').matches ? p : p.split('/').pop(), folders.get(p), { kind: 'folder', value: p }, p.split('/').length - 1)),
     tags.size ? h('h3', { text: 'Tags' }) : null,
@@ -916,7 +921,7 @@ function renderList() {
   }
   list.replaceChildren(...ns.map(n => h('button', { class: 'item', 'data-id': n.id, 'aria-current': String(!!E.note && E.note.id === n.id), onclick: () => openNote(n.id) },
     h('span', { class: 't', text: n.title || 'Untitled' }),
-    h('span', { class: 's', text: n.body.split('\n').find(l => l.trim()) || (n.fields.length ? n.fields.length + ' sensitive field(s)' : 'No text') }),
+    h('span', { class: 's', text: (typeOf(n) && (n.fields.find(f => f.open && f.key !== 'site' && f.value.trim()) || n.fields.find(f => f.open && f.value.trim()) || {}).value) || n.body.split('\n').find(l => l.trim()) || (typeOf(n) ? typeOf(n).name : n.fields.length ? n.fields.length + ' sensitive field(s)' : 'No text') }),
     h('span', { class: 'm' }, h('span', { text: [n.clash && !n.clash.done && 'Changed on two devices', n.folder, n.tags.map(t => '#' + t).join(' '), n.atts.length ? n.atts.length + ' file' + (n.atts.length > 1 ? 's' : '') : ''].filter(Boolean).join(' · ') }), h('span', { text: fmtDate(n.updated) })))));
 }
 async function openNote(id) {
@@ -925,10 +930,51 @@ async function openNote(id) {
   E.note = n; E.savedKey = contentKey(n); E.savedJSON = JSON.stringify(n); E.isNew = false; E.mode = 'read';
   S.pane = 'editor'; $('#shell').dataset.pane = 'editor'; renderEditor(); renderList();
 }
-async function newNote() {
+// ---------- item types ----------
+// A login, card and so on is a note with a `type`, whose details are ordinary fields with a fixed `key`. `open` ones are not hidden on
+// screen. (Everything in a note is encrypted alike.) Versions of the app from before types show them as sensitive fields.
+const TYPES = {
+  login: { name: 'Login', title: 'Name, e.g. Amazon', fields: [['site', 'Website', { open: true, hint: 'example.com' }], ['user', 'Username or email', { open: true }], ['pass', 'Password', { gen: true }], ['otp', 'Two-factor code', { kind: 'totp' }]] },
+  card: { name: 'Card', title: 'Name, e.g. Visa debit', fields: [['holder', 'Name on card', { open: true }], ['number', 'Card number', { digits: true }], ['expiry', 'Expiry date', { open: true, hint: 'MM/YY' }], ['cvv', 'Security code', { digits: true }], ['pin', 'PIN', { digits: true }]] },
+  bank: { name: 'Bank account', title: 'Name, e.g. Joint account', fields: [['bank', 'Bank', { open: true }], ['holder', 'Account holder', { open: true }], ['sort', 'Sort or routing code', { open: true }], ['number', 'Account number', { digits: true }], ['iban', 'IBAN', {}], ['bic', 'SWIFT / BIC', { open: true }], ['pin', 'PIN or phone banking code', {}]] },
+  id: { name: 'Identity document', title: 'Name, e.g. My passport', fields: [['kind', 'Kind of document', { open: true, hint: 'Passport, driving licence…' }], ['holder', 'Full name', { open: true }], ['number', 'Document number', {}], ['country', 'Issued by', { open: true }], ['issued', 'Issue date', { open: true }], ['expiry', 'Expiry date', { open: true }], ['born', 'Date of birth', { open: true }]] },
+  wifi: { name: 'Wi-Fi', title: 'Name, e.g. Home Wi-Fi', fields: [['ssid', 'Network name', { open: true }], ['pass', 'Password', { gen: true }]] },
+  licence: { name: 'Software licence', title: 'Name of the software', fields: [['key', 'Licence key', {}], ['holder', 'Registered to', { open: true }], ['email', 'Email used', { open: true }], ['bought', 'Bought on', { open: true }], ['version', 'Version', { open: true }]] },
+};
+const typeOf = n => (Object.hasOwn(TYPES, n.type || '') ? TYPES[n.type] : null);
+const specOf = (n, f) => { const t = typeOf(n), s = t && f.key && t.fields.find(x => x[0] === f.key); return s ? s[2] : {}; };
+const fieldOf = (n, key) => { const f = n.fields.find(x => x.key === key); return f ? f.value.trim() : ''; };
+const isBlank = f => !f.value.trim() && (f.key || !f.label.trim());
+function setType(n, type) {
+  n.fields = n.fields.filter(f => !(f.key && !f.value.trim()));
+  if (!TYPES[type]) { delete n.type; for (const f of n.fields) { delete f.key; delete f.open; } return; }
+  n.type = type; const old = n.fields, made = TYPES[type].fields.map(([key, label, o]) => { const had = old.find(f => f.key === key); return had ? { ...had, label } : { label, value: '', key, ...(o.kind ? { kind: o.kind } : {}), ...(o.open ? { open: true } : {}) }; });
+  n.fields = [...made, ...old.filter(f => !made.some(m => m.key === f.key)).map(f => { const { key, ...rest } = f; return rest; })];
+}
+// letters, digits and symbols, without the ones that are easily mixed up; always some of each
+function makePassword(len = 20) {
+  const sets = ['abcdefghijkmnopqrstuvwxyz', 'ABCDEFGHJKLMNPQRSTUVWXYZ', '23456789', '!#$%&*+-=?@_'], all = sets.join('');
+  for (;;) { const p = Array.from({ length: len }, () => all[Tools.pick(all.length)]).join(''); if (sets.every(s => [...p].some(c => s.includes(c)))) return p; }
+}
+const siteUrl = s => { const t = String(s || '').trim(); if (!t || /\s/.test(t)) return null; try { const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(t) && !/^[^/]*:\d+/.test(t) ? t : 'https://' + t); return /^https?:$/.test(u.protocol) && u.hostname.includes('.') ? u.href : null; } catch (e) { return null; } };
+// what is worth knowing about a login's password: weak, or used elsewhere too
+function passwordNotes(n) {
+  const p = n.type === 'login' && fieldOf(n, 'pass'); if (!p) return [];
+  const same = live().filter(x => x.id !== n.id && x.type === 'login' && fieldOf(x, 'pass') === p).map(x => x.title || 'Untitled'), out = [];
+  if (!strength(p).ok) out.push('This password is weak.'); if (same.length) out.push('The same password is used for ' + same.slice(0, 3).join(', ') + (same.length > 3 ? ' and ' + (same.length - 3) + ' more' : '') + '.');
+  return out;
+}
+const wifiText = n => { const e = s => s.replace(/([\\;,:"])/g, '\\$1'), p = fieldOf(n, 'pass'); return 'WIFI:T:' + (p ? 'WPA' : 'nopass') + ';S:' + e(fieldOf(n, 'ssid')) + ';' + (p ? 'P:' + e(p) + ';' : '') + ';'; };
+async function newItem() {
+  const type = await modal('What do you want to add?', close => h('div', { class: 'stack', style: 'gap:.5rem' }, h('button', { class: 'btn', id: 'ni-note', onclick: () => close('note') }, 'Note'), Object.keys(TYPES).map(k => h('button', { class: 'btn', id: 'ni-' + k, onclick: () => close(k) }, TYPES[k].name)), h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Cancel'))));
+  if (type) await newNote(type);
+}
+async function newNote(type) {
   await saveCurrent();
   const now = Date.now();
   const n = { id: VN.uuid(), title: '', body: '', folder: S.filter.kind === 'folder' ? S.filter.value : '', tags: S.filter.kind === 'tag' ? [S.filter.value] : [], fields: [], atts: [], created: now, updated: now, trashedAt: null };
+  if (typeof type !== 'string' && S.filter.kind === 'type') type = S.filter.value;
+  if (Object.hasOwn(TYPES, String(type))) setType(n, type);
   if (S.filter.kind === 'trash') { S.filter = { kind: 'all' }; renderNav(); }
   E.note = n; E.savedKey = contentKey(n); E.savedJSON = null; E.isNew = true; E.mode = 'edit';
   S.pane = 'editor'; $('#shell').dataset.pane = 'editor'; renderEditor(); renderList();
@@ -979,12 +1025,20 @@ function renderFields(n) {
       const code = h('span', { class: 'otp mono', id: 'fc-' + i, 'aria-live': 'off', text: '…' }); code._f = f;
       const pic = h('input', { type: 'file', id: 'fq-' + i, accept: 'image/*', hidden: true, onchange: e => { const file = e.target.files[0]; e.target.value = ''; if (file) otpFromPicture(file, f, n); } });
       box.append(h('div', { class: 'frow' },
-        h('input', { id: 'fl-' + i, value: f.label, placeholder: 'Account, e.g. Email', 'aria-label': 'Label', autocomplete: 'off', oninput: e => { f.label = e.target.value; touch(); } }), val,
+        f.key ? h('div', { style: 'font-weight:600', text: f.label }) : h('input', { id: 'fl-' + i, value: f.label, placeholder: 'Account, e.g. Email', 'aria-label': 'Label', autocomplete: 'off', oninput: e => { f.label = e.target.value; touch(); } }), val,
         h('div', { class: 'row' }, code, pic,
           h('button', { class: 'btn small', id: 'fcopy-' + i, onclick: () => code._code ? copyText(code._code, 'Code copied') : toast('There is no code to copy yet.') }, 'Copy code'),
           h('button', { class: 'btn small', onclick: e => { const show = val.type === 'password'; val.type = show ? 'text' : 'password'; e.target.textContent = show ? 'Hide key' : 'Show key'; } }, 'Show key'),
           h('button', { class: 'btn small', onclick: () => pic.click() }, 'From a QR picture'),
-          h('button', { class: 'btn small danger', onclick: () => { n.fields.splice(i, 1); touch(); $('#ed-fields').replaceWith(renderFields(n)); } }, 'Remove'))));
+          f.key ? null : h('button', { class: 'btn small danger', onclick: () => { n.fields.splice(i, 1); touch(); $('#ed-fields').replaceWith(renderFields(n)); } }, 'Remove'))));
+      return;
+    }
+    if (f.key) {
+      const o = specOf(n, f), hide = !f.open, inp = h('input', { id: 'fk-' + f.key, type: hide ? 'password' : 'text', class: hide ? 'mono' : null, value: f.value, placeholder: o.hint || '', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', inputmode: o.digits ? 'numeric' : f.key === 'site' ? 'url' : null, oninput: e => { f.value = e.target.value; touch(); rate(); } });
+      const note = o.gen ? h('div', { class: 'small muted', id: 'fk-note' }) : null, rate = () => { if (note) { const s = strength(f.value); note.textContent = f.value ? 'Strength: ' + s.label : ''; } }; rate();
+      const eye = hide ? h('button', { class: 'btn small', type: 'button', onclick: () => { const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; eye.textContent = show ? 'Hide' : 'Show'; } }, 'Show') : null;
+      box.append(h('div', { class: 'stack', style: 'gap:.3rem' }, h('label', {}, f.label, inp), note, hide ? h('div', { class: 'row' }, eye, h('button', { class: 'btn small', type: 'button', onclick: () => copyText(f.value) }, 'Copy'),
+        o.gen ? h('button', { class: 'btn small', type: 'button', id: 'fk-gen', onclick: async () => { await saveCurrent(); const had = !!f.value; if (had) S.lastSnap.delete(n.id);       /* the one being replaced always goes into History */ inp.value = f.value = makePassword(); inp.type = 'text'; eye.textContent = 'Hide'; touch(); rate(); toast(had ? 'A new password was made. The old one is in History.' : 'A new password was made.'); } }, 'Make a strong one') : null) : null));
       return;
     }
     const val = h('input', { id: 'fv-' + i, type: 'password', class: 'mono', value: f.value, placeholder: 'Value', autocomplete: 'off', 'aria-label': 'Value', oninput: e => { f.value = e.target.value; touch(); } });
@@ -1046,14 +1100,17 @@ function readView(n) {
   const text = renderRead(n); if (n.trashedAt) text.querySelectorAll('input').forEach(i => { i.disabled = true; });
   const meta = [n.folder && 'Folder: ' + n.folder, n.tags.length && 'Tags: ' + n.tags.join(', ')].filter(Boolean).join(' · ');
   const row = (label, value, btns) => h('div', { class: 'arow' }, h('div', { style: 'min-width:0' }, h('div', { class: 'small muted', text: label }), value), h('div', { class: 'row' }, btns));
-  const fields = n.fields.filter(f => f.label.trim() || f.value.trim()).map((f, i) => {
+  const typed = typeOf(n);
+  const fields = n.fields.filter(f => !isBlank(f)).map((f, i) => {
     if (f.kind === 'totp') { const code = h('span', { class: 'otp mono', id: 'fc-' + i, text: '…' }); code._f = f; return row(f.label || 'Two-factor code', code, h('button', { class: 'btn small', onclick: () => code._code ? copyText(code._code, 'Code copied') : toast('There is no code to copy yet.') }, 'Copy code')); }
+    if (f.open) { const url = f.key === 'site' && siteUrl(f.value); return row(f.label || 'Field', h('div', { id: 'rv-' + i, style: 'overflow-wrap:anywhere;white-space:pre-wrap', text: f.value }), [url ? h('a', { class: 'btn small', id: 'rd-open', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Open') : null, h('button', { class: 'btn small', onclick: () => copyText(f.value) }, 'Copy')]); }
     const val = h('div', { class: 'mono', id: 'rv-' + i, style: 'overflow-wrap:anywhere;white-space:pre-wrap', text: '••••••••' }); let shown = false;
     return row(f.label || 'Field', val, [h('button', { class: 'btn small', onclick: e => { shown = !shown; val.textContent = shown ? f.value : '••••••••'; e.target.textContent = shown ? 'Hide' : 'Show'; } }, 'Show'), h('button', { class: 'btn small', onclick: () => copyText(f.value) }, 'Copy')]);
   });
-  return h('div', { class: 'ebody', id: 'ed-view' }, h('h2', { id: 'rd-title', style: 'overflow-wrap:anywhere', text: n.title || 'Untitled' }), meta ? h('p', { class: 'small muted', id: 'rd-meta', text: meta }) : null,
-    n.body.trim() ? text : null,
-    fields.length ? h('div', { class: 'stack', id: 'rd-fields', style: 'gap:.4rem' }, h('h3', { text: 'Sensitive fields' }), fields) : null,
+  const told = passwordNotes(n), details = fields.length ? h('div', { class: 'stack', id: 'rd-fields', style: 'gap:.4rem' }, typed ? null : h('h3', { text: 'Sensitive fields' }), fields, told.length ? h('p', { class: 'small bad', id: 'rd-passnote', text: told.join(' ') }) : null,
+    n.type === 'wifi' && fieldOf(n, 'ssid') ? h('div', {}, h('button', { class: 'btn small', id: 'rd-wifi', onclick: () => modal('Join "' + fieldOf(n, 'ssid') + '"', close => { const cv = h('canvas', { role: 'img', 'aria-label': 'Wi-Fi details as a QR code', style: 'width:min(100%,320px);height:auto;justify-self:center;border-radius:8px;image-rendering:pixelated' }); drawQR(cv, wifiText(n)); return h('div', { class: 'stack' }, cv, h('p', { class: 'small muted', text: 'Point a phone\'s camera at this to join. It holds the password, so show it only to people you want on the network.' }), h('div', { class: 'row end' }, h('button', { class: 'btn primary', onclick: () => close() }, 'Done'))); }) }, 'Show a QR code to join')) : null) : null;
+  return h('div', { class: 'ebody', id: 'ed-view' }, h('h2', { id: 'rd-title', style: 'overflow-wrap:anywhere', text: n.title || 'Untitled' }), typed || meta ? h('p', { class: 'small muted', id: 'rd-meta', text: [typed && typed.name, meta].filter(Boolean).join(' · ') }) : null,
+    typed ? details : null, n.body.trim() ? text : null, typed ? null : details,
     n.atts.length ? h('div', { class: 'stack', id: 'rd-atts', style: 'gap:.4rem' }, h('h3', { text: 'Files and photos' }), n.atts.map(a => h('div', { class: 'arow' }, h('div', { style: 'min-width:0' }, h('div', { class: 'n', text: a.name }), h('div', { class: 'small muted', text: fmtSize(a.size) })), h('button', { class: 'btn small', onclick: () => openAttachment(a) }, 'Open')))) : null,
     h('p', { class: 'small muted', text: 'Created ' + fmtDate(n.created) + ' · last changed ' + fmtDate(n.updated) }));
 }
@@ -1085,16 +1142,20 @@ function renderEditor() {
   const cb = clashBar(n);
   if (E.mode === 'read' || n.trashedAt) { const v = readView(n); if (cb) v.prepend(cb); ed.replaceChildren(bar, v); tickOtp(); return; }
   const folders = [...new Set(live().map(x => x.folder).filter(Boolean))].sort();
-  const body = h('textarea', { id: 'ed-body', placeholder: 'Write here. "- [ ] item" makes a tick box, "# Title" a heading.', 'aria-label': 'Note text', value: n.body, oninput: e => { n.body = e.target.value; touch(); } });
+  const typed = typeOf(n), extra = h('details', { open: n.fields.length > 0 }, h('summary', { id: 'sum-fields', text: typed ? typed.name + ' details' : 'Sensitive fields (' + n.fields.length + ')' }), renderFields(n));
+  const kind = h('select', { id: 'ed-type', onchange: e => { setType(n, e.target.value); touch(); renderEditor(); } }, h('option', { value: 'note', selected: !typed }, 'Note'), Object.keys(TYPES).map(k => h('option', { value: k, selected: n.type === k }, TYPES[k].name)));
+  const body = h('textarea', { id: 'ed-body', rows: typed ? 4 : null, style: typed ? 'min-height:6rem;flex:none' : null, placeholder: typed ? 'Notes' : 'Write here. "- [ ] item" makes a tick box, "# Title" a heading.', 'aria-label': 'Note text', value: n.body, oninput: e => { n.body = e.target.value; touch(); } });
   ed.replaceChildren(bar, h('div', { class: 'ebody' }, cb,
-    h('input', { id: 'ed-title', placeholder: 'Title', 'aria-label': 'Title', value: n.title, autocomplete: 'off', oninput: e => { n.title = e.target.value; touch(); } }),
+    h('input', { id: 'ed-title', placeholder: typed ? typed.title : 'Title', 'aria-label': 'Title', value: n.title, autocomplete: 'off', oninput: e => { n.title = e.target.value; touch(); } }),
+    typed ? extra : null,
     h('div', { class: 'meta' },
       h('label', {}, 'Folder (use / for subfolders)', h('input', { id: 'ed-folder', list: 'folder-list', value: n.folder, placeholder: 'e.g. Home/Bills', autocomplete: 'off', oninput: e => { n.folder = cleanFolder(e.target.value); touch(); } })),
       h('label', {}, 'Tags (comma separated)', h('input', { id: 'ed-tags', value: n.tags.join(', '), placeholder: 'e.g. tax, 2026', autocomplete: 'off', oninput: e => { n.tags = [...new Set(e.target.value.split(',').map(t => t.trim().replace(/^#/, '')).filter(Boolean))]; touch(); } }))),
     h('datalist', { id: 'folder-list' }, folders.map(f => h('option', { value: f }))),
     body,
-    h('details', { open: n.fields.length > 0 }, h('summary', { id: 'sum-fields', text: 'Sensitive fields (' + n.fields.length + ')' }), renderFields(n)),
+    typed ? null : extra,
     h('details', { open: n.atts.length > 0 }, h('summary', { id: 'sum-atts', text: 'Files and photos (' + n.atts.length + ')' }), renderAtts(n)),
+    h('label', { class: 'small', style: 'max-width:16rem' }, 'Kind of item', kind),
     h('p', { class: 'small muted', text: 'Created ' + fmtDate(n.created) + (E.isNew ? '' : ' · last changed ' + fmtDate(n.updated)) })));
 }
 // ---------- comparing a saved version with the note as it is now ----------

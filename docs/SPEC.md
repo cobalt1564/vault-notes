@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.35.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.36.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -139,6 +139,10 @@ A registry of small utilities, none of which store or send anything.
 - **Keys and signatures.** A person's key is two P-256 pairs: ECDH for encryption, ECDSA for signing. Public card: `VNK1.<name>.<both public keys, 130 bytes>.<check>`. Fingerprint: first 80 bits of SHA-256 of the 130 bytes. Encrypting for a key: one-time ECDH pair, HKDF-SHA-256 with a random 32-byte salt and info bound to both public keys, giving a 256-bit key; a 113-byte header (`VNPK1`, recipient id, one-time public key, salt) is followed by an ordinary Files archive keyed by it (`.vnpk`; text uses the same bytes in an armoured block). Signature: `VNSIG1.<signer keys>.<64-byte ECDSA/SHA-256 signature>.<time>` over a string naming the kind (file or text), the time and the SHA-256 of the content; signed text is normalised for line endings and trailing spaces first. Encryption for a key does not identify the sender. Since 0.35.0: card `VNK2.<name>.<keys>.<ML-KEM-768 public key>.<ECDSA signature over it>.<check>`, header `VNPK2` with the 1,088-byte ML-KEM ciphertext added, and HKDF input = ML-KEM secret ‖ ECDH secret with info bound to both public keys and the ciphertext. The 64-byte ML-KEM seed is random for new keys and derived from the vault's master key for older ones. Signatures are not post-quantum.
   The key pair and the list of people are one record per vault, stored as a note with `kind: 'keys'` and a fixed id, hidden from the notes list, so it is encrypted, synced and backed up by the existing machinery.
 
+## Item types
+
+A note may have `type`: login, card, bank, id, wifi or licence. Its details are entries in the ordinary `fields` list with a fixed `key` (such as `user` or `pass`) and `open: true` where the value is shown plainly; `kind: 'totp'` marks the two-factor code. The type and the fields are parts for combining (all fields together as one). Search covers labels and `open` values only. Generated passwords are 20 characters from 69, by rejection sampling, with at least one of each class.
+
 ## Two-factor codes
 
 A sensitive field with `kind: 'totp'` holds a base32 setup key or an otpauth:// link. Codes follow RFC 6238 (HMAC via Web Crypto; 6 to 8 digits; SHA-1, SHA-256 or SHA-512; period 5 to 300 seconds) and are recomputed each second while visible.
@@ -156,7 +160,7 @@ Browser limits: Chrome and Safari allow a site up to about 60% of the disk; Fire
 
 ## Tests
 
-Twenty-three suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; vault sync by short code and between remembered devices, including a device that lacks the key; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; devices finding each other and connecting through a simulated Dropbox; the relay service against a stand-in store; short codes and remembered devices through the relay in real browsers; the quantum-resistant layer on direct links, including tampering and an older version at the other end; the recovery code in real browsers; photos cleaned as they are added, and choosing between versions; the main screens at phone size (nothing clipped or wider than the screen, no text box under 16px); the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
+Twenty-three suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; vault sync by short code and between remembered devices, including a device that lacks the key; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; devices finding each other and connecting through a simulated Dropbox; the relay service against a stand-in store; short codes and remembered devices through the relay in real browsers; the quantum-resistant layer on direct links, including tampering and an older version at the other end; the recovery code in real browsers; photos cleaned as they are added, choosing between versions, and item types; the main screens at phone size (nothing clipped or wider than the screen, no text box under 16px); the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
 
 ## Not built yet
 
