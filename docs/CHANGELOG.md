@@ -4,7 +4,12 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.32.0, with the relay switched on.
+**Release status:** the live web app is at 0.33.0, with the relay switched on.
+
+## 0.33.0 (31 Dec 2026) Photos are cleaned when added
+- Photos added to a note have their hidden details (where, when and on what they were taken) removed first. JPEG, PNG and WebP keep exactly the same picture; HEIC and a few others are redrawn as JPEG. GIFs and drawings are left alone.
+- On by default. A switch in the vault's Settings turns it off for that vault on that device.
+- Photos already in notes are not changed. If a photo cannot be read on the device, it is kept whole and you are told.
 
 ## 0.32.0 (31 Dec 2026) Recovery code
 - A vault can have a recovery code: 30 characters, made in Settings under Recovery and backup. It opens the vault without the passphrase or Secret Key, for when either is lost. Off unless you make one.

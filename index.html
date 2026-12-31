@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KH0cpG0hT6WuUtXi9tiM6n3Pm44CEa5zOR2JJWKgMA4=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-ZKC4DujIkNnyypqAzZFJrdxuPdGJ29RAl271jyR6ooM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-fSuHg/MByXhDBSBNfzRHZdQ0lu28uhdHcR/Ok1AgvZs=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KH0cpG0hT6WuUtXi9tiM6n3Pm44CEa5zOR2JJWKgMA4=' 'sha256-VeMPg45qnAB/dxQCf03eV+d4qcT2YuapS2Y61AwyC5Q=' 'sha256-ZKC4DujIkNnyypqAzZFJrdxuPdGJ29RAl271jyR6ooM=' 'sha256-tO4usXlBUftQBSOgURSzfEczoxwEV01EwASfLwu66Cw=' 'sha256-zuvMZYSf5C1m9EUWM8ZCXT2Xg0Y/33glKoATV0JtGLY=' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob: mediastream:; connect-src https://api.dropboxapi.com https://content.dropboxapi.com https://vault-notes-relay.pluto48.workers.dev; base-uri 'none'; form-action 'none'">
 <title>Vault Notes</title>
 <style>
 /* Layout idea: a strongroom ledger. One quiet working surface, petrol-blue accent,
@@ -1730,7 +1730,7 @@ const PK = (() => {
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.32.0';
+const APP_VERSION = '0.33.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -2544,10 +2544,15 @@ function renderAtts(n) {
     h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => openAttachment(a) }, 'Open'),
       h('button', { class: 'btn small danger', onclick: async () => { n.atts = n.atts.filter(x => x.id !== a.id); await saveCurrent(); await gcBlobs(n.id); $('#ed-atts').replaceWith(renderAtts(n)); } }, 'Remove'))));
   const input = h('input', { type: 'file', id: 'att-file', multiple: true, hidden: true, onchange: async e => {
-    const files = [...e.target.files]; e.target.value = '';
-    for (const f of files) {
+    const files = [...e.target.files]; e.target.value = ''; let cleaned = 0; const kept = [];
+    for (let f of files) {
       if (f.size > MAX_FILE) { toast(f.name + ' is over ' + fmtSize(MAX_FILE) + ' and was skipped.'); continue; }
       try {
+        if (cleansOnAdd(f)) {
+          setStatus('Removing hidden details from ' + f.name + '…');
+          try { const r = await cleanPicture(f); if (r.found.length || r.mode === 'redrawn') cleaned++; f = new File([r.blob], r.ext ? f.name.replace(/(\.[^.]*)?$/, r.ext) : f.name, { type: r.blob.type }); }
+          catch (x) { kept.push(f.name); }       // not readable as a picture here: better kept whole, and said so, than lost
+        }
         setStatus('Encrypting ' + f.name + '…');
         const id = VN.uuid(), bytes = new Uint8Array(await f.arrayBuffer());
         await sput({ id, type: 'blob', ref: n.id, ...(await VN.sealItem(S.session, id, 'blob', bytes)) });
@@ -2555,6 +2560,8 @@ function renderAtts(n) {
       } catch (err) { toast('Could not store ' + f.name + '. The device may be out of space.'); }
     }
     await saveCurrent(); if ($('#ed-atts')) $('#ed-atts').replaceWith(renderAtts(n));
+    if (kept.length) toast(kept.join(', ') + ' could not be cleaned on this device, so any hidden details (such as location) are still in it.');
+    else if (cleaned) toast('Hidden details such as location were removed from ' + (cleaned === 1 ? 'the photo' : cleaned + ' photos') + '.');
   } });
   box.append(h('div', { style: 'margin-top:.4rem' }, h('button', { class: 'btn small', onclick: () => input.click() }, 'Add files or photos'), input));
   return box;
@@ -2707,6 +2714,7 @@ async function openSettings() {
     const b = (id, label, cls) => h('button', { class: 'btn ' + (cls || ''), id: 'set-' + id, onclick: () => close(id) }, label);
     return h('div', { class: 'stack' },
       h('label', {}, 'Lock automatically after no activity for', sel),
+      h('label', { class: 'check', for: 'set-clean' }, h('input', { type: 'checkbox', id: 'set-clean', checked: v.settings.cleanPhotos !== false, onchange: async e => { v.settings = { ...v.settings, cleanPhotos: e.target.checked }; await Store.putVault(v); toast(e.target.checked ? 'Photos are cleaned as they are added.' : 'Photos are kept exactly as they are.'); } }), 'Remove hidden details (location, date, camera) from photos added to notes'),
       h('h3', { text: 'Unlocking' }),
       h('div', { class: 'row' }, b('pin', S.pin ? 'Change quick-lock PIN' : 'Set a quick-lock PIN'), S.pin && b('pinoff', 'Remove PIN'), b('pass', 'Change passphrase'), b('hint', v.hint ? 'Edit hint' : 'Add a hint')),
       h('div', { class: 'row' }, b('bio', v.bio ? 'Biometric unlock: ' + BIO_LABEL[v.bio.mode] : 'Set up biometric unlock')),
@@ -4353,6 +4361,18 @@ function toolKeys() {
       h('div', { class: 'row' }, open ? h('button', { class: 'btn', id: 'pk-signfile', onclick: () => pkAct('signfile') }, 'Sign this file') : null, h('button', { class: 'btn', onclick: () => sigIn.click() }, 'Choose the .vnsig file'), h('button', { class: 'btn', id: 'pk-verifyfile', onclick: () => pkAct('verifyfile') }, 'Check the signature'))] : null,
     h('p', { class: 'small muted', text: 'To encrypt files for a person, open this vault, add the person under People above, and a "Lock with a person\'s key" button appears in the Files tab. Signing does not hide anything; it proves who it came from and that it was not changed.' }));
 }
+// Hidden details out of one picture. Resolves to { blob, found, rot, mode, ext } or throws if it cannot be read as a picture.
+async function cleanPicture(f) {
+  let r = null; try { r = ImgClean.strip(new Uint8Array(await f.arrayBuffer())); } catch (e) {}
+  if (r) return { blob: new Blob([r.out], { type: 'image/' + r.type }), found: r.found, rot: r.keptRotation, mode: 'exact' };
+  // a format that cannot be trimmed safely: draw the picture afresh, which carries nothing over but the pixels
+  let bmp; try { bmp = await createImageBitmap(f); } catch (e) { throw new Error('This file could not be read as a picture.'); }
+  const cv = document.createElement('canvas'); cv.width = bmp.width; cv.height = bmp.height; const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(bmp, 0, 0); if (bmp.close) bmp.close();
+  const blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.92)); if (!blob) throw new Error('This picture is too large to redraw here.');
+  return { blob, found: [], rot: false, mode: 'redrawn', ext: '.jpg' };
+}
+// What a photo added to a note goes through. Animated and drawn pictures (GIF, SVG) are left as they are: redrawing would ruin them.
+const cleansOnAdd = f => !(S.vault.settings && S.vault.settings.cleanPhotos === false) && (/^image\/(jpeg|png|webp|heic|heif|avif|tiff|bmp)$/i.test(f.type) || (!f.type && /\.(jpe?g|png|webp|heic|heif|avif|tiff?)$/i.test(f.name)));
 const cleanName = (name, ext) => { const m = name.match(/^(.*?)(\.[^.]*)?$/); return (m[1] || 'photo') + '-clean' + (ext || m[2] || ''); };
 async function cleanPhotos(files) {
   const st = T.ph; st.busy = true;
@@ -4360,15 +4380,7 @@ async function cleanPhotos(files) {
     const it = { name: f.name, size: f.size }; st.items.push(it); renderTools();
     try {
       if (f.size > 300 * 1048576) throw new Error('This file is too large to clean here.');
-      let r = null; try { r = ImgClean.strip(new Uint8Array(await f.arrayBuffer())); } catch (e) {}
-      if (r) { it.blob = new Blob([r.out], { type: 'image/' + r.type }); it.found = r.found; it.rot = r.keptRotation; it.out = cleanName(f.name); it.mode = 'exact'; }
-      else {
-        // a format that cannot be trimmed safely: draw the picture afresh, which carries nothing over but the pixels
-        let bmp; try { bmp = await createImageBitmap(f); } catch (e) { throw new Error('This file could not be read as a picture.'); }
-        const cv = document.createElement('canvas'); cv.width = bmp.width; cv.height = bmp.height; const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); g.drawImage(bmp, 0, 0); if (bmp.close) bmp.close();
-        it.blob = await new Promise(res => cv.toBlob(res, 'image/jpeg', 0.92)); if (!it.blob) throw new Error('This picture is too large to redraw here.');
-        it.out = cleanName(f.name, '.jpg'); it.mode = 'redrawn'; it.found = [];
-      }
+      const r = await cleanPicture(f); it.blob = r.blob; it.found = r.found; it.rot = r.rot; it.mode = r.mode; it.out = cleanName(f.name, r.ext);
     } catch (e) { it.err = (e && e.message) || 'This file could not be read as a picture.'; }
     renderTools();
   }
