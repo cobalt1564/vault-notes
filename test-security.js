@@ -35,6 +35,7 @@ const fs = require('fs'), path = require('path'), http = require('http');
   for (const weak of ['Summer2026!!', 'Tr0ub4dor&3xyz', 'September-2026-Holiday']) assert((await rate(weak)).bits < 65, weak + ' must not qualify for a zip');
   for (const good of ['lamp river cactus violin orbit mango', 'kT9#mQ2$vX7!pL4&wZ', 'qhzjkuwyebxnmtrpoias', 'correct horse battery staple']) assert.strictEqual((await rate(good)).ok, true, good + ' should be accepted');
   assert((await rate('lamp river cactus violin orbit mango')).bits >= 65); assert((await rate('kT9#mQ2$vX7!pL4&wZ')).bits >= 65);
+  assert.strictEqual((await rate('relatable condiment unrated liver unwelcome radiation')).ok, true); assert.strictEqual((await rate('welcome2024!')).ok, false); assert.strictEqual((await rate('MyPassword123456')).ok, false);
   assert((await rate('abc')).bits > 0 && (await rate('abc')).label.startsWith('Weak')); assert.strictEqual((await rate('')).bits, 0);
   step('passphrases built from a word, a year and a symbol are rated weak; random words and random characters pass');
 

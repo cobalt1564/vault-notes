@@ -1,6 +1,7 @@
 // Public-key encryption and signing, cross-checked against Node's own crypto module.
 global.VN = require('./core.js');
 const Arc = require('./files.js');
+{ const src = require('fs').readFileSync(__dirname + '/vendor/noble-post-quantum-0.8.2-mlkem768.min.js', 'utf8'); global.MLKEM = new Function(src + ';return MLKEM')(); }
 const PK = require('./pk.js');
 const assert = require('assert');
 const nc = require('crypto');
@@ -13,6 +14,7 @@ const fastKdf = { kdf: { alg: VN.PBKDF, iter: 1000 } };
 
 (async () => {
   const ann = await PK.create('  Ann Example  '), bob = await PK.create('Bob ✓'), eve = await PK.create('Eve');
+  const bobNew = bob.kem; delete bob.kem;       // first, a key made before the quantum-resistant half existed
   assert.strictEqual(ann.name, 'Ann Example'); assert.notStrictEqual(ann.keys, bob.keys);
 
   // ---- public cards ----
@@ -47,6 +49,30 @@ const fastKdf = { kdf: { alg: VN.PBKDF, iter: 1000 } };
   const shared = ecdh.computeSecret(Buffer.from(sk.head.subarray(16, 81)));
   const info = Buffer.concat([Buffer.from('VaultNotes pk v1'), Buffer.from(sk.head.subarray(16, 81)), Buffer.from(PK.keysOf(bob).subarray(0, 65))]);
   assert.strictEqual(Buffer.from(nc.hkdfSync('sha256', shared, Buffer.from(sk.head.subarray(81, 113)), info, 32)).toString('base64url'), sk.pass);
+
+  // ---- keys with an ML-KEM-768 half ----
+  { const old = await PK.fingerprint(PK.keysOf(bob)); bob.kem = bobNew; const c2 = await PK.card(Object.assign(bob, await PK.addKem(bob, bobNew))), r2 = await PK.readCard('key:\n' + c2.match(/.{1,70}/g).join('\n')); assert(c2.startsWith('VNK2.')); assert.strictEqual(r2.name, 'Bob ✓'); assert.strictEqual(r2.kem.length, 1184); assert.strictEqual(r2.card, c2); assert(!c2.includes(bob.kem));
+    assert.strictEqual(await PK.fingerprint(r2.keys), old, 'the fingerprint stays the same when a key gets its second half');
+    // somebody else's second half under Bob's name is refused, even with the check digits put right
+    const f = c2.split('.'), e2 = (await PK.card(eve)).split('.'), mix = async (a, b) => { const body = ['VNK2', f[1], f[2], a, b].join('.'); return body + '.' + nc.createHash('sha256').update(body).digest('hex').slice(0, 4); };
+    await fails(mix(e2[3], f[4]).then(PK.readCard), /do not belong together/, 'a swapped half'); await fails(mix(e2[3], e2[4]).then(PK.readCard), /do not belong together/, 'a swapped half with its own signature'); await fails(PK.readCard(c2.slice(0, 900)), /typo|incomplete/, 'a cut-off card');
+    const s2 = await PK.sealKey(r2.keys, r2.kem); assert.strictEqual(s2.head.length, PK.HEAD2); assert.strictEqual(PK.headLen(s2.head), PK.HEAD2); assert.strictEqual(PK.headLen(sk.head), PK.HEAD); assert(PK.isSealed(s2.head)); assert.strictEqual(await PK.openKey(s2.head, bob), s2.pass);
+    assert.strictEqual(await PK.openKey(new Uint8Array(sk.head), bob), sk.pass, 'things encrypted for the old key still open');
+    await fails(PK.openKey(s2.head, eve), /different key/, 'the wrong recipient'); await fails(PK.openKey(s2.head, { ...bob, kem: undefined }), /newer form/, 'a key without its second half'); await fails(PK.openKey(s2.head.subarray(0, 500), bob), /not encrypted for a key/, 'a cut-off header');
+    for (const at of [20, 90, 200, 1200]) { const h2 = s2.head.slice(); h2[at] ^= 1; let k = null; try { k = await PK.openKey(h2, bob); } catch (e) {} assert.notStrictEqual(k, s2.pass, 'byte ' + at); }
+    // neither half alone is enough: the right ECDH key with another ML-KEM key does not give the key
+    assert.notStrictEqual(await PK.openKey(s2.head, { ...bob, kem: eve.kem }), s2.pass);
+    // the whole thing again with independent code: OpenSSL's ML-KEM through Python, and Node's ECDH and HKDF
+    const py = `
+import sys, base64
+from cryptography.hazmat.primitives.asymmetric import mlkem
+from cryptography.hazmat.primitives import serialization as s
+seed, ct = [base64.b64decode(x) for x in sys.argv[1:3]]
+k = mlkem.MLKEM768PrivateKey.from_seed_bytes(seed); print(base64.b64encode(k.decapsulate(ct)).decode()); print(base64.b64encode(k.public_key().public_bytes(s.Encoding.Raw, s.PublicFormat.Raw)).decode())`;
+    const [ss, pub] = require('child_process').execFileSync('python3', ['-c', py, Buffer.from(PK.unb64u(bob.kem)).toString('base64'), Buffer.from(s2.head.subarray(113)).toString('base64')]).toString().trim().split('\n').map(x => Buffer.from(x, 'base64'));
+    assert(pub.equals(Buffer.from(r2.kem)), 'the same public key from the same seed'); const ec = nc.createECDH('prime256v1'); ec.setPrivateKey(Buffer.from(bob.ecdh.d, 'base64url')); const sh = b => nc.createHash('sha256').update(b).digest();
+    const inf = Buffer.concat([Buffer.from('VaultNotes pk v2'), Buffer.from(s2.head.subarray(16, 81)), Buffer.from(PK.keysOf(bob).subarray(0, 65)), sh(s2.head.subarray(113)), sh(pub)]);
+    assert.strictEqual(Buffer.from(nc.hkdfSync('sha256', Buffer.concat([ss, ec.computeSecret(Buffer.from(s2.head.subarray(16, 81)))]), Buffer.from(s2.head.subarray(81, 113)), inf, 32)).toString('base64url'), s2.pass); }
 
   // ---- signing ----
   const digest = await PK.shaHex(new Uint8Array(data)); assert.strictEqual(digest, nc.createHash('sha256').update(data).digest('hex'));

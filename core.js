@@ -297,6 +297,11 @@ const VN = (() => {
     const hx = [...new Uint8Array(await subtle.digest('SHA-256', enc.encode('conflict|' + noteId + '|' + mt + '|' + dv)))].map(x => x.toString(16).padStart(2, '0')).join('');
     return 'c' + hx.slice(0, 31);
   }
+  // key material tied to this vault and a label: the same on every device that has the vault, and worked out from nothing but the master key
+  async function vaultBytes(session, label, len) {
+    const hk = await subtle.importKey('raw', session.mk, 'HKDF', false, ['deriveBits']);
+    return new Uint8Array(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-512', salt: new Uint8Array(32), info: enc.encode('vaultnotes/v1/' + label + '/' + session.vaultId) }, hk, len * 8));
+  }
   // small secrets kept only on this device (for example a sync service token), encrypted under the vault key
   const sealLocal = (session, label, text) => gcmEnc(session.wrapKey, enc.encode(text), 'local|' + label + '|' + session.vaultId);
   const openLocal = async (session, label, box) => dec.decode(await gcmDec(session.wrapKey, box, 'local|' + label + '|' + session.vaultId));
@@ -349,6 +354,6 @@ const VN = (() => {
 
   return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, skResolve, createVault, openVault, changePassphrase, changeSecretKey, closeSession, recMake, recRead, recSet, recSign, recVerify, recOpen,
     sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage,
-    stretch, defaultKdf, signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
+    stretch, defaultKdf, signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, vaultBytes, sealLocal, openLocal, itemOut, itemIn };
 })();
 if (typeof module !== 'undefined') module.exports = VN;

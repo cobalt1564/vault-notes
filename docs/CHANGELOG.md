@@ -4,7 +4,15 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.34.0, with the relay switched on.
+**Release status:** the live web app is at 0.35.0, with the relay switched on.
+
+## 0.35.0 (31 Dec 2026) Protection against future quantum computers
+- **Send and direct sync:** everything between two connected devices is now encrypted a second time with a key agreed by ML-KEM-768, a standard designed to withstand quantum computers. A recording made today would stay closed unless both layers are broken. Both devices need this version; otherwise the connection works as before and says so.
+- **Personal keys:** new keys have an ML-KEM-768 half as well, and things encrypted for them need both halves broken. An existing key gets its second half by itself the first time Keys and signatures is opened. Its fingerprint does not change.
+- Public keys are longer (they start with VNK2). People who already have your key should add the new one; until then what they send you is protected as before. Things encrypted for older keys still open.
+- Signatures are still P-256 only. A quantum computer would have to exist at the time to forge one, so nothing signed today is at risk from a recording.
+- **Fixed:** about one in 600 suggested passphrases was called weak because a word like "unwelcome" contains a common password.
+- Bundles @noble/post-quantum 0.8.2 (MIT).
 
 ## 0.34.0 (31 Dec 2026) Changes from two devices are combined
 - When a note was changed on two devices before they synced, changes to different parts are now both kept: for example a new title on one and new text on the other. Tags and files added or removed on either side are combined one by one.

@@ -8,9 +8,15 @@
 //   Vault Notes encrypted archive whose "passphrase" is that key.
 // Signature:  VNSIG1.<signer's public keys>.<ECDSA P-256/SHA-256 signature, 64 bytes>.<time>
 //   over "VaultNotes sig v1\n<kind>\n<time>\n<SHA-256 of the content, hex>".
+//
+// Since 0.35.0 a key also has an ML-KEM-768 half, meant to stand up to quantum computers, and things are encrypted to both halves at
+// once, so breaking one is not enough. Card: VNK2.<name>.<keys, 130>.<ML-KEM public key, 1184>.<signature of it, 64>.<check>. The
+// fingerprint is still that of the first 130 bytes; the signature ties the new half to them. Header "VNPK2\0\0\0" is as above plus the
+// 1088-byte ML-KEM ciphertext. Cards and files of the first kind are still read. Signatures are still P-256 only.
 const PK = (() => {
+  const KEM = globalThis.MLKEM || (typeof MLKEM !== 'undefined' ? MLKEM : null);
   const subtle = globalThis.crypto.subtle, te = new TextEncoder(), td = new TextDecoder();
-  const MAGIC = 'VNPK1\0\0\0', HEAD = 113;
+  const MAGIC = 'VNPK1\0\0\0', HEAD = 113, MAGIC2 = 'VNPK2\0\0\0', HEAD2 = 1201, KP = 1184, KC = 1088;
   const b64u = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
   const unb64u = s => { const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/')); const u = new Uint8Array(bin.length); for (let i = 0; i < u.length; i++) u[i] = bin.charCodeAt(i); return u; };
   const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let p = 0; for (const x of a) { o.set(x, p); p += x.length; } return o; };
@@ -23,51 +29,83 @@ const PK = (() => {
     const e = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
     const s = await subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
     const raw = async k => new Uint8Array(await subtle.exportKey('raw', k));
-    return { name: String(name || '').trim().slice(0, 60), made: Date.now(), keys: b64u(cat(await raw(e.publicKey), await raw(s.publicKey))),
-      ecdh: await subtle.exportKey('jwk', e.privateKey), ecdsa: await subtle.exportKey('jwk', s.privateKey) };
+    const kem = b64u(globalThis.crypto.getRandomValues(new Uint8Array(64)));
+    return addKem({ name: String(name || '').trim().slice(0, 60), made: Date.now(), keys: b64u(cat(await raw(e.publicKey), await raw(s.publicKey))),
+      ecdh: await subtle.exportKey('jwk', e.privateKey), ecdsa: await subtle.exportKey('jwk', s.privateKey) }, kem);
   }
   const keysOf = me => unb64u(me.keys);
+  const kemPub = me => (me.kem ? KEM.keygen(unb64u(me.kem)).publicKey : null);
+  const kemMsg = (keys, kp) => cat(te.encode('VaultNotes kem v1\n'), keys, kp);
+  // gives a key its ML-KEM half. The signature that ties the halves together is kept, so the public card reads the same every time.
+  async function addKem(me, seed) {
+    const out = { ...me, kem: seed }, priv = await subtle.importKey('jwk', me.ecdsa, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    out.kemSig = b64u(new Uint8Array(await subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, priv, kemMsg(keysOf(me), kemPub(out))))); return out;
+  }
   async function card(nameOrMe, keys) {
+    if (typeof nameOrMe !== 'string' && nameOrMe.kem) {
+      const me = nameOrMe.kemSig ? nameOrMe : await addKem(nameOrMe, nameOrMe.kem);
+      const body = 'VNK2.' + [te.encode(me.name), keysOf(me), kemPub(me)].map(b64u).join('.') + '.' + me.kemSig;
+      return body + '.' + hex((await sha(te.encode(body))).subarray(0, 2));
+    }
     const name = typeof nameOrMe === 'string' ? nameOrMe : nameOrMe.name, k = keys || keysOf(nameOrMe);
     const body = 'VNK1.' + b64u(te.encode(name)) + '.' + b64u(k);
     return body + '.' + hex((await sha(te.encode(body))).subarray(0, 2));
   }
   async function readCard(text) {
-    const m = String(text || '').replace(/\s+/g, '').match(/VNK1\.([A-Za-z0-9_-]*)\.([A-Za-z0-9_-]+)\.([0-9a-fA-F]{4})/);
-    if (!m) throw new Error('That is not a Vault Notes public key. It should start with VNK1.');
-    const body = 'VNK1.' + m[1] + '.' + m[2];
+    const flat = String(text || '').replace(/\s+/g, ''), two = flat.match(/VNK2\.([A-Za-z0-9_-]*)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([0-9a-fA-F]{4})/);
+    const m = two ? [two[0], two[1], two[2], two[5]] : flat.match(/VNK1\.([A-Za-z0-9_-]*)\.([A-Za-z0-9_-]+)\.([0-9a-fA-F]{4})/);
+    if (!m) throw new Error(/VNK[12]\./.test(flat) ? 'This key has a typo or is incomplete. Copy it again.' : 'That is not a Vault Notes public key. It should start with VNK1 or VNK2.');
+    const body = two ? 'VNK2.' + two.slice(1, 5).join('.') : 'VNK1.' + m[1] + '.' + m[2];
     if (hex((await sha(te.encode(body))).subarray(0, 2)) !== m[3].toLowerCase()) throw new Error('This key has a typo or is incomplete. Copy it again.');
     let keys, name; try { keys = unb64u(m[2]); name = td.decode(unb64u(m[1])); } catch (e) { throw new Error('This key has a typo or is incomplete. Copy it again.'); }
     if (keys.length !== 130 || keys[0] !== 4 || keys[65] !== 4) throw new Error('This key has a typo or is incomplete. Copy it again.');
     try { await subtle.importKey('raw', keys.subarray(0, 65), { name: 'ECDH', namedCurve: 'P-256' }, false, []); await subtle.importKey('raw', keys.subarray(65), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']); }
     catch (e) { throw new Error('This key is not valid.'); }
-    return { name: name.replace(/[\x00-\x1f]/g, '').slice(0, 60), keys, card: body + '.' + m[3].toLowerCase() };
+    let kem = null;
+    if (two) {
+      let sig; try { kem = unb64u(two[3]); sig = unb64u(two[4]); } catch (e) { throw new Error('This key has a typo or is incomplete. Copy it again.'); }
+      const pub = await subtle.importKey('raw', keys.subarray(65), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      if (kem.length !== KP || sig.length !== 64 || !await subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pub, sig, kemMsg(keys, kem))) throw new Error('This key is not valid: its two halves do not belong together.');
+      try { KEM.encapsulate(kem); } catch (e) { throw new Error('This key is not valid.'); }
+    }
+    return { name: name.replace(/[\x00-\x1f]/g, '').slice(0, 60), keys, kem, card: body + '.' + m[3].toLowerCase() };
   }
   // a short code two people can read to each other to be sure a key was not swapped on the way
   async function fingerprint(keys) { return hex((await sha(keys)).subarray(0, 10)).toUpperCase().match(/.{4}/g).join(' '); }
 
-  async function derive(priv, pubRaw, salt, eph, rcpt) {
+  async function derive(priv, pubRaw, salt, eph, rcpt, pq) {      // pq: { ss, ct, pub } for the ML-KEM half
     const pub = await subtle.importKey('raw', pubRaw, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
     const bits = await subtle.deriveBits({ name: 'ECDH', public: pub }, priv, 256);
-    const base = await subtle.importKey('raw', bits, 'HKDF', false, ['deriveBits']);
-    const key = new Uint8Array(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info: cat(te.encode('VaultNotes pk v1'), eph, rcpt) }, base, 256));
+    const info = pq ? cat(te.encode('VaultNotes pk v2'), eph, rcpt, await sha(pq.ct), await sha(pq.pub)) : cat(te.encode('VaultNotes pk v1'), eph, rcpt);
+    const base = await subtle.importKey('raw', pq ? cat(pq.ss, new Uint8Array(bits)) : bits, 'HKDF', false, ['deriveBits']);
+    const key = new Uint8Array(await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, base, 256));
     return b64u(key);
   }
   // returns the header to write first and the key to hand to the archive writer
-  async function sealKey(recipientKeys) {
+  async function sealKey(recipientKeys, recipientKem) {
     const rcpt = recipientKeys.subarray(0, 65), salt = globalThis.crypto.getRandomValues(new Uint8Array(32));
     const e = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
     const eph = new Uint8Array(await subtle.exportKey('raw', e.publicKey));
+    if (recipientKem) {
+      const k = KEM.encapsulate(recipientKem), pass = await derive(e.privateKey, rcpt, salt, eph, rcpt, { ss: k.sharedSecret, ct: k.cipherText, pub: recipientKem });
+      return { head: cat(te.encode(MAGIC2), (await sha(recipientKeys)).subarray(0, 8), eph, salt, k.cipherText), pass };
+    }
     const pass = await derive(e.privateKey, rcpt, salt, eph, rcpt);
     return { head: cat(te.encode(MAGIC), (await sha(recipientKeys)).subarray(0, 8), eph, salt), pass };
   }
-  const isSealed = head => head.length >= 8 && td.decode(head.subarray(0, 8)) === MAGIC;
+  const kindOf = head => { const m = head.length >= 8 ? td.decode(head.subarray(0, 8)) : ''; return m === MAGIC ? 1 : m === MAGIC2 ? 2 : 0; };
+  const isSealed = head => kindOf(head) > 0;
+  const headLen = head => (kindOf(head) === 2 ? HEAD2 : HEAD);       // how much of the file comes before the archive itself
   async function openKey(head, me) {
-    if (head.length < HEAD || !isSealed(head)) throw new Error('This was not encrypted for a key.');
+    const two = kindOf(head) === 2; if (!isSealed(head) || head.length < headLen(head)) throw new Error('This was not encrypted for a key.');
     const mine = keysOf(me);
     if (!same(head.subarray(8, 16), (await sha(mine)).subarray(0, 8))) throw new Error('This was encrypted for a different key, not the one in this vault.');
     const priv = await subtle.importKey('jwk', me.ecdh, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
-    try { return await derive(priv, head.subarray(16, 81), head.subarray(81, 113), head.subarray(16, 81), mine.subarray(0, 65)); }
+    if (two && !me.kem) throw new Error('This was encrypted for a newer form of your key. Open Tools, Keys and signatures once, then try again.');
+    try {
+      let pq; if (two) { const kp = KEM.keygen(unb64u(me.kem)), ct = head.subarray(113, HEAD2); pq = { ct, pub: kp.publicKey, ss: KEM.decapsulate(ct, kp.secretKey) }; }
+      return await derive(priv, head.subarray(16, 81), head.subarray(81, 113), head.subarray(16, 81), mine.subarray(0, 65), pq);
+    }
     catch (e) { throw new Error('This file is damaged.'); }
   }
 
@@ -102,6 +140,6 @@ const PK = (() => {
     return { text, ...(await verify(s.slice(b + SIGNED[1].length, c), await shaHex(te.encode(text)), 'text')) };
   }
   const isSignedText = s => String(s || '').includes(SIGNED[0]);
-  return { create, card, readCard, fingerprint, keysOf, sealKey, openKey, isSealed, sign, verify, signText, verifyText, isSignedText, normText, shaHex, b64u, unb64u, HEAD, MAGIC };
+  return { create, card, readCard, fingerprint, keysOf, sealKey, openKey, isSealed, sign, verify, signText, verifyText, isSignedText, normText, shaHex, b64u, unb64u, HEAD, HEAD2, MAGIC, headLen, kemPub, addKem };
 })();
 if (typeof module !== 'undefined') module.exports = PK;

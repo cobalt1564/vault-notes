@@ -41,7 +41,7 @@ const fs = require('fs'), path = require('path'), http = require('http');
   for (const p of [A, B]) {
     await makeVault(p); await p.page.click('#to-files'); await p.tool();
     await p.page.click('#pk-create'); await p.toast('Enter the name');
-    await p.page.fill('#pk-name', p.name + ' Example'); await p.page.click('#pk-create'); await p.page.waitForFunction(() => /^VNK1\./.test((document.querySelector('#pk-card') || {}).value || ''));
+    await p.page.fill('#pk-name', p.name + ' Example'); await p.page.click('#pk-create'); await p.page.waitForFunction(() => /^VNK2\./.test((document.querySelector('#pk-card') || {}).value || ''));
     p.card = await p.page.inputValue('#pk-card'); await p.page.waitForFunction(() => /^([0-9A-F]{4} ){4}[0-9A-F]{4}$/.test(document.querySelector('#pk-myfp').textContent)); p.fp = await p.page.textContent('#pk-myfp');
   }
   assert.notStrictEqual(A.card, B.card); assert.notStrictEqual(A.fp, B.fp);
@@ -115,6 +115,17 @@ const fs = require('fs'), path = require('path'), http = require('http');
   await A.clear(); await A.page.fill('#pk-text', reply); await A.page.click('#pk-dec'); assert.strictEqual(await A.out(), 'reply for Ann');
   step('after locking, the key is gone from memory; after unlocking it is back and still opens messages');
 
+  // ---- a key made before the quantum-resistant half gets one by itself, with the same fingerprint ----
+  await B.page.click('#tab-tools'); if (await B.page.locator('#tool-back').count()) await B.page.click('#tool-back');
+  await B.page.evaluate(async () => { await saveKeys(k => { delete k.me.kem; delete k.me.kemSig; }); T.pk.cardFor = null; T.pk.card = ''; }); await B.page.click('#open-keys'); await B.page.waitForFunction(() => /^VNK2\./.test((document.querySelector('#pk-card') || {}).value || ''));
+  assert.strictEqual(await B.page.textContent('#pk-myfp'), B.fp); const made = await B.page.evaluate(() => S.keys.me.kem); await B.page.evaluate(async () => { await saveKeys(k => { delete k.me.kem; delete k.me.kemSig; }); await ensureKem(); }); assert.strictEqual(await B.page.evaluate(() => S.keys.me.kem), made, 'every device works out the same half');
+  // somebody who still has the older card can go on using it, is told, and the new card replaces it without a second entry
+  await A.page.click('#tab-tools'); if (await A.page.locator('#tool-back').count()) await A.page.click('#tool-back'); await A.page.evaluate(async k => { await saveKeys(x => { const p = x.people.find(p => p.keys === k); if (p) delete p.kem; else x.people.push({ name: 'Bee', keys: k, at: 1 }); }); }, await B.page.evaluate(() => S.keys.me.keys)); await A.page.click('#open-keys'); assert((await A.page.textContent('#pk-people')).includes('not quantum-resistant'));
+  const send = async t => { await A.clear(); await B.clear(); await A.page.fill('#pk-text', t); await A.page.selectOption('#pk-to', await B.page.evaluate(() => S.keys.me.keys)); await A.page.click('#pk-enc'); await A.page.waitForSelector('#pk-out'); const m = await A.page.inputValue('#pk-out'); await A.page.click('#pk-clear'); await B.page.fill('#pk-text', m); await B.page.click('#pk-dec'); await B.page.waitForFunction(t => (document.querySelector('#pk-out') || {}).value === t, t); await B.page.click('#pk-clear'); return Buffer.from(m.split('\n').slice(1, -1).join(''), 'base64').subarray(0, 5).toString(); };
+  assert.strictEqual(await send('to the older key'), 'VNPK1'); const people = await A.page.evaluate(() => S.keys.people.length); await A.page.fill('#pk-addcard', await B.page.inputValue('#pk-card')); await A.page.click('#pk-add'); await A.page.waitForFunction(() => !document.querySelector('#pk-people').textContent.includes('not quantum-resistant')); assert.strictEqual(await A.page.evaluate(() => S.keys.people.length), people); assert.strictEqual(await send('to the newer key'), 'VNPK2');
+  // the longer card still fits in a QR code that can be read back
+  assert.strictEqual(await A.page.evaluate(async c => { const cv = document.createElement('canvas'); drawQR(cv, c); const big = document.createElement('canvas'), k = Math.ceil(1000 / cv.width); big.width = big.height = cv.width * k; const g = big.getContext('2d'); g.imageSmoothingEnabled = false; g.drawImage(cv, 0, 0, big.width, big.height); const d = g.getImageData(0, 0, big.width, big.height), r = jsQR(d.data, d.width, d.height); return r && r.data === c; }, await B.page.inputValue('#pk-card')), true);
+  step('an older key gains its second half by itself, keeps its fingerprint, and both kinds of card work');
   assert.deepStrictEqual(errors, [], 'console errors: ' + errors.join(' | '));
   await browser.close(); server.close();
   console.log('ALL KEYS CHECKS PASSED');

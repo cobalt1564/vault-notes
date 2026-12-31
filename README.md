@@ -2,7 +2,7 @@
 
 Encrypted notes, plus tools for encrypting and moving files, in a single HTML file. No server, no account. Notes and files are encrypted in the browser before they are stored on the device.
 
-**Status:** personal project, version 0.34.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
+**Status:** personal project, version 0.35.0. The code has automated tests but has **not** had an independent security review. Use it with that in mind.
 
 ## Use it
 
@@ -56,6 +56,7 @@ node test-relay.js     # the relay service, with stand-in storage
 node test-relay-ui.js  # short codes and remembered devices through the relay
 node test-mobile.js    # the main screens at phone size
 node test-items.js     # what can be put in a note: photos cleaned on the way in, item types
+node test-pq.js        # the quantum-resistant layer on direct connections, also against the version before it
 node test-recovery.js  # the recovery code
 node test-vault-sync.js # vault sync by short code and between remembered devices
 ```

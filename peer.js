@@ -1,7 +1,10 @@
 // Device-to-device sync over the local network. Two browsers open a direct, encrypted connection
 // (WebRTC data channel, no relay servers configured) after exchanging two short pairing codes.
+// Inside that connection everything is encrypted once more with a key agreed by ML-KEM-768, so that a recording of the traffic
+// stays closed even if a quantum computer one day breaks the browser's own encryption.
 // What travels is the same ciphertext that sits in storage; the merge is the same engine Dropbox uses.
 const Peer = (() => {
+  const KEM = globalThis.MLKEM || (typeof MLKEM !== 'undefined' ? MLKEM : null);
   const te = new TextEncoder(), td = new TextDecoder();
   const b64url = u8 => VN.b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64url = s => VN.unb64(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4));
@@ -12,7 +15,7 @@ const Peer = (() => {
   }
   // pairing code = the browser's connection description, compressed. "VN1" marks the format.
   async function pack(desc) {
-    const raw = te.encode(JSON.stringify({ t: desc.type, s: desc.sdp }));
+    const raw = te.encode(JSON.stringify({ t: desc.type, s: desc.sdp, ...(KEM ? { k: 1 } : {}) }));
     if (typeof CompressionStream === 'undefined') return 'VN0' + b64url(raw);
     return 'VN1' + b64url(await pipe(raw, new CompressionStream('deflate-raw')));
   }
@@ -25,7 +28,7 @@ const Peer = (() => {
       else throw 0;
       const o = JSON.parse(td.decode(raw));
       if ((o.t !== 'offer' && o.t !== 'answer') || typeof o.s !== 'string') throw 0;
-      return { type: o.t, sdp: o.s };
+      return { type: o.t, sdp: o.s, k: o.k === 1 };
     } catch (e) { throw new Error('That is not a Vault Notes pairing code. Scan or paste the whole code.'); }
   }
   function gathered(pc) {
@@ -33,7 +36,8 @@ const Peer = (() => {
     return Promise.race([sleep(5000), new Promise(r => pc.addEventListener('icegatheringstatechange', () => { if (pc.iceGatheringState === 'complete') r(); }))]);
   }
   // messages are JSON, split into small frames so every browser accepts them
-  function wrap(pc, ch) {
+  // `role` is 'offer' or 'answer' when both sides know the extra layer (each says so in its pairing code), otherwise null.
+  function wrap(pc, ch, role) {
     const FRAME = 12000, queues = new Map(), waiters = new Map(), parts = new Map();
     let dead = null, seq = 0, tap = null; const closers = [];
     try { ch.binaryType = 'arraybuffer'; } catch (e) {}
@@ -48,9 +52,43 @@ const Peer = (() => {
       // close our side properly, so the other device sees the end too instead of believing it is still connected
       try { ch.close(); } catch (e) {} try { pc.close(); } catch (e) {}
     };
+    // ---- the extra layer ----
+    // The offering side sends a fresh ML-KEM public key, the other answers with a secret sealed to it. Each direction then has its own
+    // AES-256-GCM key and counts its frames, so none can be dropped, repeated or reordered unnoticed. Frames go through one chain each way,
+    // because encryption is not instant and they have to stay in order.
+    let sealed = null, rx = Promise.resolve(), tx = Promise.resolve(), kp = null, isReady, notReady; const ready = new Promise((a, b) => { isReady = a; notReady = b; }); ready.catch(() => {});
+    const iv = n => { const v = new Uint8Array(12); new DataView(v.buffer).setBigUint64(4, BigInt(n)); return v; };
+    const agree = async (ss, pk, ct) => {
+      const h = async b => new Uint8Array(await crypto.subtle.digest('SHA-256', b)), bind = await checkValue(pc, true) || new Uint8Array(32), a = await h(pk), c = await h(ct);
+      const hk = await crypto.subtle.importKey('raw', ss, 'HKDF', false, ['deriveKey']), info = s => { const l = te.encode('vaultnotes link v2|' + s + '|'), o = new Uint8Array(l.length + 64); o.set(l); o.set(a, l.length); o.set(c, l.length + 32); return o; };
+      const key = s => crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: bind, info: info(s) }, hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+      const o = await key('offer'), n = await key('answer'); sealed = { out: role === 'offer' ? o : n, in: role === 'offer' ? n : o, sent: 0, got: 0 }; note('extra encryption layer on'); isReady();
+    };
+    const raw = async data => {        // everything that leaves goes through here
+      if (!sealed) return ch.send(data);
+      const text = typeof data === 'string', body = text ? te.encode(data) : data, plain = new Uint8Array(body.length + 1); plain[0] = text ? 0 : 1; plain.set(body, 1);
+      const mine = tx.then(async () => { const c = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv(sealed.sent++) }, sealed.out, plain); if (dead) throw dead; if (ch.readyState !== 'open') throw new Error('The connection to the other device closed.'); ch.send(c); });
+      tx = mine.catch(() => {}); return mine;
+    };
+    const early = async data => {      // the two handshake messages, before the layer is on
+      let m; try { m = JSON.parse(data); } catch (e) { return false; }
+      if (role === 'answer' && m.pk && !sealed) { const pk = VN.unb64(m.pk), k = KEM.encapsulate(pk); ch.send(JSON.stringify({ ct: VN.b64(k.cipherText) })); await agree(k.sharedSecret, pk, k.cipherText); return true; }
+      if (role === 'offer' && m.ct && kp && !sealed) { const ct = VN.unb64(m.ct), ss = KEM.decapsulate(ct, kp.secretKey), pk = kp.publicKey; kp = null; await agree(ss, pk, ct); return true; }
+      return false;
+    };
+    const incoming = async data => {
+      if (dead) return;
+      if (role && !sealed) { if (typeof data === 'string' && await early(data)) return; throw new Error('The two devices could not agree on encryption.'); }
+      if (role) {
+        if (typeof data === 'string') throw new Error('The connection sent something unencrypted and was closed.');
+        let p; try { p = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv(sealed.got++) }, sealed.in, data)); } catch (e) { throw new Error('Something on the connection was altered, so it was closed.'); }
+        data = p[0] === 0 ? td.decode(p.subarray(1)) : p.slice(1).buffer;
+      }
+      deliver(data);
+    };
     pc.addEventListener('iceconnectionstatechange', () => note('network path: ' + pc.iceConnectionState));
-    ch.addEventListener('close', () => fail('The other device closed the connection, or its page was closed or reloaded.'));
-    ch.addEventListener('error', () => fail('The connection to the other device was lost.'));
+    ch.addEventListener('close', () => rx.then(() => fail('The other device closed the connection, or its page was closed or reloaded.')));
+    ch.addEventListener('error', () => rx.then(() => fail('The connection to the other device was lost.')));
     // "disconnected" is often a brief hiccup (a phone opening its photo picker, a WiFi blip) that mends itself, so give it time
     let wobble = null;
     pc.addEventListener('connectionstatechange', () => {
@@ -58,9 +96,10 @@ const Peer = (() => {
       if (st === 'failed' || st === 'closed') fail('The connection to the other device was lost.');
       else if (st === 'disconnected') wobble = setTimeout(() => { if (pc.connectionState !== 'connected') fail('The connection to the other device was lost.'); }, 45000);
     });
-    ch.addEventListener('message', ev => {
-      if (typeof ev.data !== 'string') { if (tap) tap(new Uint8Array(ev.data)); return; }       // raw file data
-      const s = ev.data, a = s.indexOf(':'), b = s.indexOf(':', a + 1), c = s.indexOf(':', b + 1);
+    ch.addEventListener('message', ev => { if (role) rx = rx.then(() => incoming(ev.data)).catch(e => { notReady(e); fail((e && e.message) || 'The connection to the other device was lost.'); }); else deliver(ev.data); });
+    const deliver = data => {
+      if (typeof data !== 'string') { if (tap) tap(new Uint8Array(data)); return; }       // raw file data
+      const s = data, a = s.indexOf(':'), b = s.indexOf(':', a + 1), c = s.indexOf(':', b + 1);
       const id = s.slice(0, a), i = +s.slice(a + 1, b), n = +s.slice(b + 1, c);
       const got = parts.get(id) || []; got[i] = s.slice(c + 1); parts.set(id, got);
       if (got.filter(x => x !== undefined).length < n) return;
@@ -70,15 +109,18 @@ const Peer = (() => {
       if (tap) { tap(msg); return; }
       const w = waiters.get(msg.t);
       if (w && w.length) w.shift().res(msg); else { const q = queues.get(msg.t) || []; q.push(msg); queues.set(msg.t, q); }
-    });
+    };
+    closers.push(e => notReady(e));
+    if (role) { setTimeout(() => notReady(new Error('The two devices could not agree on encryption. Reload the app on both and try again.')), 20000); if (role === 'offer') { kp = KEM.keygen(); ch.send(JSON.stringify({ pk: VN.b64(kp.publicKey) })); } } else isReady();
     return {
+      ready, pq: !!role,
       async send(obj) {
         if (dead) throw dead;
         const s = JSON.stringify(obj), id = (++seq).toString(36), n = Math.max(1, Math.ceil(s.length / FRAME));
         for (let i = 0; i < n; i++) {
           while (ch.bufferedAmount > 1 << 20) { if (dead) throw dead; await sleep(15); }
           if (ch.readyState !== 'open') throw dead || new Error('The connection to the other device closed.');
-          ch.send(id + ':' + i + ':' + n + ':' + s.slice(i * FRAME, (i + 1) * FRAME));
+          await raw(id + ':' + i + ':' + n + ':' + s.slice(i * FRAME, (i + 1) * FRAME));
         }
       },
       next(type) {
@@ -94,24 +136,26 @@ const Peer = (() => {
       async sendBytes(u8) {
         while (ch.bufferedAmount > 1 << 20) { if (dead) throw dead; await sleep(4); }
         if (dead || ch.readyState !== 'open') throw dead || new Error('The connection to the other device closed.');
-        ch.send(u8);
+        await raw(u8);
       },
       get open() { return !dead && ch.readyState === 'open'; }, log,       // false as soon as the browser starts closing it, a moment before fail() hears
       close() { fail('Closed.'); },
       drop() { fail('The connection to the other device was lost.'); },          // ends the link the way a network fault would
     };
   }
-  const opened = (pc, ch) => new Promise((res, rej) => {
-    if (ch.readyState === 'open') return res(wrap(pc, ch));
-    ch.addEventListener('open', () => res(wrap(pc, ch)));
+  const opened = (pc, ch, role) => new Promise((res, rej) => {
+    const go = () => { const l = wrap(pc, ch, role); l.ready.then(() => res(l), e => { l.close(); rej(e); }); };
+    if (ch.readyState === 'open') return go();
+    ch.addEventListener('open', go);
     setTimeout(() => rej(new Error('The two devices could not reach each other. Check they are on the same WiFi and that it is not a guest network.')), 45000);
   });
   // Each side's connection is tied to a one-off certificate, and each side is told the other's fingerprint in the pairing code.
   // Hashing the two fingerprints gives a value that is the same on both devices only if nobody swapped a code on the way.
-  async function checkValue(pc) {
+  // Whether the extra layer is on goes in as well, so quietly removing it from a pairing code shows up like a swapped code would.
+  async function checkValue(pc, pq) {
     const fp = d => (((d && d.sdp) || '').match(/a=fingerprint:\S+\s+([0-9A-Fa-f:]+)/) || [])[1];
     const a = fp(pc.localDescription), b = fp(pc.remoteDescription); if (!a || !b) return null;
-    return new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode('vaultnotes pairing|' + [a.toUpperCase(), b.toUpperCase()].sort().join('|'))));
+    return new Uint8Array(await crypto.subtle.digest('SHA-256', te.encode('vaultnotes pairing|' + [a.toUpperCase(), b.toUpperCase()].sort().join('|') + (pq ? '|k1' : ''))));
   }
   const supported = () => typeof RTCPeerConnection !== 'undefined';
 
@@ -125,7 +169,7 @@ const Peer = (() => {
       async accept(reply) {
         const d = await unpack(reply);
         if (d.type !== 'answer') throw new Error('That is the first code again. Scan the reply code shown on the other device.');
-        await pc.setRemoteDescription(d); link = await opened(pc, ch); link.check = await checkValue(pc); return link;
+        await pc.setRemoteDescription(d); const role = d.k && KEM ? 'offer' : null; link = await opened(pc, ch, role); link.check = await checkValue(pc, !!role); return link;
       } };
   }
   // second device: reads the invitation, produces the reply
@@ -136,7 +180,7 @@ const Peer = (() => {
     const chan = new Promise(res => pc.addEventListener('datachannel', e => res(e.channel)));
     await pc.setRemoteDescription(d); await pc.setLocalDescription(await pc.createAnswer()); await gathered(pc);
     return { code: await pack(pc.localDescription), cancel: () => { try { pc.close(); } catch (e) {} },
-      link: Promise.race([chan.then(ch => opened(pc, ch)).then(async l => { l.check = await checkValue(pc); return l; }), sleep(300000).then(() => { throw new Error('The other device never connected.'); })]) };
+      link: Promise.race([chan.then(ch => opened(pc, ch, d.k && KEM ? 'answer' : null)).then(async l => { l.check = await checkValue(pc, l.pq); return l; }), sleep(300000).then(() => { throw new Error('The other device never connected.'); })]) };
   }
 
   // ---- the exchange itself: both sides run this at the same time ----

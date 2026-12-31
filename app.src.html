@@ -204,7 +204,7 @@ html{touch-action:manipulation}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.34.0';
+const APP_VERSION = '0.35.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -424,7 +424,8 @@ function strength(p) {
     else { const t = r.replace(/\s/g, ''); if (t.length) bits += (run(t) || new Set(t).size === 1) ? 5 + (t.length - 1) : t.length * 5; }
   }
   bits = Math.min(bits, new Set(p).size * 6);
-  if (COMMON.some(c => low.includes(c))) { bits = Math.min(bits, 10); return { bits, label: 'Weak: contains a very common password.', ok: false }; }
+  // a very common password inside it counts for nothing, but does not spoil the rest: "unwelcome" among five other random words is fine
+  const common = COMMON.find(c => low.includes(c)); if (common && !strength(low.split(common).join(' ')).ok) { bits = Math.min(bits, 10); return { bits, label: 'Weak: contains a very common password.', ok: false }; }
   return { bits, label: grade(bits) + '.' + (bits < 40 ? ' Add more random words or characters.' : ''), ok: bits >= 40 };
 }
 const grade = bits => bits < 40 ? 'Weak' : bits < 65 ? 'Fair' : bits < 90 ? 'Good' : 'Strong';
@@ -1947,11 +1948,12 @@ async function encryptForPerson() {
 }
 async function openKeyFile(file) {
   if (!S.session || !S.keys || !S.keys.me) return toast('This file was encrypted for a key. Open the vault that holds your key first, then try again.');
-  let pass; try { pass = await PK.openKey(new Uint8Array(await file.slice(0, PK.HEAD).arrayBuffer()), S.keys.me); } catch (e) { return toast(e.message); }
+  await ensureKem(); const top = new Uint8Array(await file.slice(0, PK.HEAD2).arrayBuffer()), cut = PK.headLen(top);
+  let pass; try { pass = await PK.openKey(top.subarray(0, cut), S.keys.me); } catch (e) { return toast(e.message); }
   let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
   let done = 0; F.busy = true; F.at = 'files'; F.result = null; renderFiles(); fstatus('Decrypting…', 0, file.size);
   try {
-    const names = await Arc.open(readFile(file.slice(PK.HEAD)), pass, sink, { onProgress: n => { done += n; fstatus('Decrypting…', done, file.size); } });
+    const names = await Arc.open(readFile(file.slice(cut)), pass, sink, { onProgress: n => { done += n; fstatus('Decrypting…', done, file.size); } });
     F.result = { text: 'Decrypted ' + names.length + ' file' + (names.length === 1 ? '' : 's') + ' to ' + sink.where + ' with your key. This does not show who sent it.', files: names, kept: sink.kept };
   } catch (e) {
     const got = (e && e.extracted) || [], why = /passphrase/i.test((e && e.message) || '') ? 'The file is damaged.' : ((e && e.message) || 'The file could not be opened.');
@@ -2680,7 +2682,7 @@ function viewSend() {
       h('div', { class: 'row end' }, h('button', { class: 'btn', id: 'f-decline', onclick: declineOffer }, 'Decline'), h('button', { class: 'btn primary', id: 'f-accept', onclick: acceptOffer }, canDir ? 'Choose where to save' : 'Receive'))),
     statusCard('send'), resultCard('send'),
     h('div', { class: 'card' }, h('h2', { text: 'Connection' }),
-      F.link ? [h('p', { id: 'f-linked', class: 'good', text: 'Connected to ' + (F.link.peerName || 'another device') + '. Either one can send to the other.' }), checkLine(F.link, 'f-check')]
+      F.link ? [h('p', { id: 'f-linked', class: 'good', text: 'Connected to ' + (F.link.peerName || 'another device') + '. Either one can send to the other.' }), h('p', { class: 'small muted', id: 'f-pq', text: F.link.pq ? 'Encrypted with quantum-resistant protection.' : 'Encrypted, without the quantum-resistant layer, because the other device runs an older version of the app.' }), checkLine(F.link, 'f-check')]
              : [F.dropped ? h('div', { class: 'notice', id: 'f-dropped' }, h('div', { text: 'The connection ended at ' + new Date(F.dropped.at).toLocaleTimeString() + '. ' + F.dropped.why + ' ' + (F.lastPeer && meetReady() ? 'It reconnects by itself once both devices have this tab on screen again.' : 'Connect again to carry on.') }),
                  h('details', {}, h('summary', { class: 'small', text: 'What the connection went through' }), h('div', { class: 'small mono', id: 'f-droplog', style: 'white-space:pre-wrap', text: F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\n') }),
                    h('div', {}, h('button', { class: 'btn small', onclick: () => copyText(F.dropped.log.map(l => new Date(l.at).toLocaleTimeString() + '  ' + l.s).join('\n'), 'Copied') }, 'Copy')))) : null,
@@ -2766,9 +2768,14 @@ function whoIs(keysU8) {
   const p = ks && ks.people.find(x => x.keys === k); if (p) return { known: true, text: p.name };
   return { known: false, text: 'a key that is not in your list' };
 }
+// The quantum-resistant half of a key made before there was one. It comes from the vault itself, so every device arrives at the same one.
+async function ensureKem() {
+  if (S.session && S.keys && S.keys.me && !S.keys.me.kem) { const kem = PK.b64u(await VN.vaultBytes(S.session, 'kem/' + S.keys.me.keys.slice(0, 40), 64)); const me = await PK.addKem(S.keys.me, kem); await saveKeys(k => { k.me = me; }); T.pk.cardFor = null; }
+}
 const pkTargets = () => { const ks = S.keys; if (!ks) return []; return [...ks.people.map(p => ({ id: p.keys, label: p.name })), ...(ks.me ? [{ id: ks.me.keys, label: 'Myself (' + ks.me.name + ')' }] : [])]; };
 async function sealForKey(keysB64, files, onProgress) {      // an async generator of the pieces of a key-encrypted file
-  const sk = await PK.sealKey(PK.unb64u(keysB64));
+  const ks = S.keys, mine = ks && ks.me && ks.me.keys === keysB64, person = ks && ks.people.find(p => p.keys === keysB64); if (mine) await ensureKem();
+  const sk = await PK.sealKey(PK.unb64u(keysB64), mine ? PK.kemPub(S.keys.me) : person && person.kem ? PK.unb64u(person.kem) : null);
   return (async function* () { yield sk.head; yield* Arc.seal(files, sk.pass, { kdf: PKKDF, onProgress }); })();
 }
 async function pkAct(what) {
@@ -2780,9 +2787,9 @@ async function pkAct(what) {
       const me = await PK.create(st.name); await saveKeys(k => { k.me = me; }); st.name = ''; toast('Your key was created and stored in this vault.');
     } else if (what === 'add') {
       if (!S.session) throw new Error('Open a vault first. The people you add are stored inside a vault.');
-      const c = await PK.readCard(st.addCard), keys = PK.b64u(c.keys), name = (st.addName.trim() || c.name || 'Unnamed').slice(0, 60);
+      const c = await PK.readCard(st.addCard), keys = PK.b64u(c.keys), kem = c.kem ? PK.b64u(c.kem) : '', name = (st.addName.trim() || c.name || 'Unnamed').slice(0, 60);
       if (ks && ks.me && ks.me.keys === keys) throw new Error('That is your own key.');
-      await saveKeys(k => { const old = k.people.find(p => p.keys === keys); if (old) old.name = name; else k.people.push({ name, keys, at: Date.now() }); });
+      await saveKeys(k => { const old = k.people.find(p => p.keys === keys); if (old) { old.name = name; if (kem) old.kem = kem; } else k.people.push({ name, keys, at: Date.now(), ...(kem ? { kem } : {}) }); });
       st.addCard = ''; st.addName = ''; toast(name + ' was added. Check the fingerprint with them before relying on it.');
     } else if (what === 'encrypt') {
       if (!st.text.trim()) throw new Error('Type or paste some text first.');
@@ -2796,8 +2803,8 @@ async function pkAct(what) {
       const m = st.text.replace(/\r/g, '').match(/-----VAULT NOTES MESSAGE-----([\s\S]*?)-----END VAULT NOTES MESSAGE-----/);
       if (!m) throw new Error('Paste the whole encrypted message first, including its first and last lines.');
       let bytes; try { bytes = VN.unb64(m[1].replace(/[^A-Za-z0-9+/=]/g, '')); } catch (e) { throw new Error('That message is damaged or incomplete.'); }
-      const pass = await PK.openKey(bytes.subarray(0, PK.HEAD), ks.me), got = [];
-      try { await Arc.open((async function* () { yield bytes.subarray(PK.HEAD); })(), pass, { file: async () => ({ write: async u8 => { got.push(u8); }, close: async () => {} }) }); }
+      await ensureKem(); const cut = PK.headLen(bytes), pass = await PK.openKey(bytes.subarray(0, cut), S.keys.me), got = [];
+      try { await Arc.open((async function* () { yield bytes.subarray(cut); })(), pass, { file: async () => ({ write: async u8 => { got.push(u8); }, close: async () => {} }) }); }
       catch (e) { throw new Error('That message is damaged or incomplete.'); }
       st.out = { title: 'Decrypted message', text: await new Blob(got).text(), note: 'Encryption alone does not show who sent this. If that matters, ask them to sign it.' }; st.text = '';
     } else if (what === 'sign') {
@@ -2838,16 +2845,16 @@ function toolKeys() {
         h('textarea', { id: 'pk-card', class: 'mono small', readonly: true, rows: 4, 'aria-label': 'My public key', value: st.card || '' }),
         h('div', { class: 'row' }, h('button', { class: 'btn small', onclick: () => copyText(st.card, 'Public key copied') }, 'Copy my public key'),
           h('button', { class: 'btn small', onclick: () => modal('My public key', close => { const cv = h('canvas', { role: 'img', 'aria-label': 'My public key as a QR code', style: 'width:min(100%,460px);height:auto;justify-self:center;border-radius:8px;image-rendering:pixelated' }); drawQR(cv, st.card); return h('div', { class: 'stack' }, cv, h('div', { class: 'row end' }, h('button', { class: 'btn primary', type: 'button', onclick: () => close() }, 'Done'))); }) }, 'Show as a QR code')),
-        h('p', { class: 'small muted', text: 'Give the public key to anyone; it is not secret. It is backed up and synced with this vault.' }))
+        h('p', { class: 'small muted', text: 'Give the public key to anyone; it is not secret. It is backed up and synced with this vault. What people encrypt for it is protected against future quantum computers; signatures are not yet.' }))
     : h('div', { class: 'stack', style: 'gap:.4rem' }, h('label', {}, 'Name to show on your key', h('input', { id: 'pk-name', value: st.name, maxlength: 60, autocomplete: 'off', oninput: e => { st.name = e.target.value; } })),
         h('div', {}, h('button', { class: 'btn primary', id: 'pk-create', onclick: () => pkAct('create') }, 'Create my key')),
         h('p', { class: 'small muted', text: 'It is stored in the vault "' + S.vault.name + '" and needs that vault open to use.' })),
     open ? [h('h3', { text: 'People' }),
       ks && ks.people.length ? h('div', { class: 'stack', id: 'pk-people', style: 'gap:.4rem' }, ks.people.map((p, i) => h('div', { class: 'row', style: 'justify-content:space-between' },
-        h('div', {}, h('strong', { text: p.name }), h('div', { class: 'small mono muted', text: fpOf(p.keys) })),
+        h('div', {}, h('strong', { text: p.name }), h('div', { class: 'small mono muted', text: fpOf(p.keys) }), p.kem ? null : h('div', { class: 'small muted', text: 'Older kind of key, not quantum-resistant. Ask them for their new public key and add it again.' })),
         h('button', { class: 'btn small', 'aria-label': 'Remove ' + p.name, onclick: async () => { if (await confirmBox('Remove ' + p.name + '?', 'You will need their public key again to encrypt for them or to recognise their signature.', 'Remove', true)) { await saveKeys(k => { k.people.splice(i, 1); }); if (st.to === p.keys) st.to = ''; renderTools(); } } }, 'Remove'))))
         : h('p', { class: 'small muted', text: 'Nobody yet. Add a person by pasting the public key they gave you.' }),
-      h('textarea', { id: 'pk-addcard', class: 'mono small', rows: 3, placeholder: 'Paste their public key here. It starts with VNK1.', 'aria-label': 'Public key to add', value: st.addCard, oninput: e => { st.addCard = e.target.value; } }),
+      h('textarea', { id: 'pk-addcard', class: 'mono small', rows: 3, placeholder: 'Paste their public key here. It starts with VNK1 or VNK2.', 'aria-label': 'Public key to add', value: st.addCard, oninput: e => { st.addCard = e.target.value; } }),
       h('div', { class: 'row' }, h('input', { id: 'pk-addname', placeholder: 'Name (optional)', 'aria-label': 'Name for this person', value: st.addName, maxlength: 60, oninput: e => { st.addName = e.target.value; } }), h('button', { class: 'btn', id: 'pk-add', onclick: () => pkAct('add') }, 'Add person')),
       h('p', { class: 'small muted', text: 'Before relying on a key, read its fingerprint with the person over a call or face to face. If it matches theirs, nobody swapped the key on the way.' })] : null,
     h('h3', { text: 'Text' }),
@@ -2956,6 +2963,7 @@ const TOOLS = [
 ];
 function viewTools() {
   const tool = TOOLS.find(t => t.id === T.tool);
+  if (tool && tool.id === 'keys' && S.session && S.keys && S.keys.me && !S.keys.me.kem) ensureKem().then(renderTools);
   if (tool && tool.id === 'keys' && S.keys && S.keys.me && T.pk.cardFor !== S.keys.me.keys) { const k = S.keys.me.keys; T.pk.cardFor = k; T.pk.card = ''; PK.card(S.keys.me).then(c => { T.pk.card = c; renderTools(); }); }
   return h('main', { class: 'screen' }, head(), tabs('tools'),
     tool ? h('div', { class: 'card', id: 'tool-' + tool.id }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', { text: tool.title }), h('button', { class: 'btn small', id: 'tool-back', onclick: () => { T.tool = null; renderTools(); } }, '← All tools')), tool.view())
