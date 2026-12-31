@@ -206,7 +206,7 @@ html{touch-action:manipulation}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.36.0';
+const APP_VERSION = '0.37.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -1134,6 +1134,7 @@ function renderEditor() {
       E.mode = 'read'; renderEditor(); renderList();
     } }, E.mode === 'edit' ? 'Done' : 'Edit'),
     h('button', { class: 'btn small', id: 'ed-history', onclick: () => openHistory(n) }, 'History'),
+    ...(E.isNew ? [] : [h('button', { class: 'btn small', id: 'ed-share', onclick: () => shareItem(n) }, 'Share a copy')]),
     h('button', { class: 'btn small', id: 'ed-trash', onclick: async () => {
       if (E.isNew && contentKey(n) === E.savedKey) { E.note = null; }
       else { n.trashedAt = Date.now(); await saveCurrent(); E.note = null; toast('Moved to Trash. It stays there for ' + TRASH_DAYS + ' days.'); }
@@ -2007,10 +2008,70 @@ async function encryptForPerson() {
   } catch (e) { await out.abort(); F.busy = false; fstatus('', 0, 0); toast((e && e.message) || 'Encrypting did not finish.'); }
   renderFiles();
 }
+// ---------- sharing a copy of one item ----------
+// The item is written as a small JSON file plus its attachments, signed with your key if you have one, and encrypted for the other
+// person's key like any other message or file. They get a copy as it is now; later changes do not follow it.
+const ITEM = 'vault-notes-item.json';
+async function sealItemFor(n, to, withFiles, onProgress) {
+  const te = new TextEncoder(), files = [], atts = [];
+  if (withFiles) for (const a of n.atts) { const u8 = await VN.openItem(S.session, await Store.get(a.id)); atts.push({ name: a.name, mime: a.mime, size: u8.length, sha: await PK.shaHex(u8) }); files.push({ path: 'files/' + (atts.length - 1), size: u8.length, stream: async function* () { yield u8; } }); }
+  const item = JSON.stringify({ v: 1, to, title: n.title, body: n.body, tags: n.tags, type: n.type, fields: n.fields.filter(f => !isBlank(f)), atts }), me = S.keys && S.keys.me;
+  const data = te.encode(JSON.stringify({ item, sig: me ? await PK.sign(me, await PK.shaHex(te.encode(item)), 'item') : null }));
+  return sealForKey(to, [{ path: ITEM, size: data.length, stream: async function* () { yield data; } }, ...files], onProgress);
+}
+async function shareItem(n) {
+  await saveCurrent(); const people = (S.keys ? S.keys.people : []).map(p => ({ id: p.keys, label: p.name }));
+  if (!people.length) {
+    if (await confirmBox('Share a copy with a person', 'First add the person you want to share with. They make a key in their own Vault Notes (Files & tools, Tools, Keys and signatures) and send you the public half, which you add there. Then only they can open what you share.', 'Go to Keys and signatures')) { T.tool = 'keys'; S.view = 'tools'; render(); }
+    return;
+  }
+  const big = n.atts.length > 0;
+  const go = await modal('Share a copy of "' + (n.title || 'Untitled') + '"', close => {
+    const sel = h('select', { id: 'sh-to' }, people.map(t => h('option', { value: t.id }, t.label))), inc = h('input', { type: 'checkbox', id: 'sh-files', checked: big, onchange: () => { msg.disabled = inc.checked; } });
+    const msg = h('button', { class: 'btn', type: 'button', id: 'sh-msg', disabled: big, onclick: () => close({ to: sel.value, how: 'msg' }) }, 'Make a message to paste');
+    return h('div', { class: 'stack' }, h('label', {}, 'Who is it for?', sel), big ? h('label', { class: 'check', for: 'sh-files' }, inc, 'Include its ' + n.atts.length + ' file' + (n.atts.length === 1 ? '' : 's') + ' (as a file, not a message)') : null,
+      h('p', { class: 'small muted', text: 'Only that person can open it. They get everything in the item as it is now, including hidden fields and two-factor codes, but not its History or folder. You cannot take it back, and later changes do not reach them.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), msg, h('button', { class: 'btn primary', type: 'button', id: 'sh-file', onclick: () => close({ to: sel.value, how: 'file', files: big && inc.checked }) }, 'Make a file')));
+  });
+  if (!go) return;
+  try {
+    const label = people.find(p => p.id === go.to).label, parts = []; for await (const p of await sealItemFor(n, go.to, !!go.files)) parts.push(p);
+    const blob = new Blob(parts, { type: 'application/octet-stream' });
+    if (go.how === 'file') { if (await saveFile('shared-item.vnpk', blob)) toast('Encrypted for ' + label + '. Send them the file; they open it in the Files tab with their vault open.'); return; }
+    const text = MSG[0] + '\n' + VN.b64(new Uint8Array(await blob.arrayBuffer())).match(/.{1,64}/g).join('\n') + '\n' + MSG[1];
+    await modal('Send this to ' + label, close => h('div', { class: 'stack' }, h('textarea', { id: 'sh-out', class: 'mono small', readonly: true, rows: 7, 'aria-label': 'Encrypted item', value: text }), h('p', { class: 'small muted', text: 'Send it by any email or chat. They open their vault, go to Files & tools, Tools, Keys and signatures, paste it and press Decrypt.' }),
+      h('div', { class: 'row end' }, navigator.share ? h('button', { class: 'btn', onclick: () => navigator.share({ text }).catch(() => {}) }, 'Send with…') : null, h('button', { class: 'btn', id: 'sh-copy', onclick: () => copyText(text, 'Copied') }, 'Copy'), h('button', { class: 'btn primary', onclick: () => close() }, 'Done'))));
+  } catch (e) { toast((e && e.message) || 'The copy could not be made.'); }
+}
+// `got` holds the decrypted files by path. What is inside came from someone else, so only the expected shapes are taken from it.
+async function receiveItem(got) {
+  const td = new TextDecoder(), str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : ''); let outer, o; try { outer = JSON.parse(td.decode(got.get(ITEM))); o = JSON.parse(outer.item); } catch (e) { return toast('That shared item is damaged.'); }
+  if (!o || o.v !== 1) return toast('That item was shared from a newer version of the app. Reload the app and try again.');
+  let from = 'It is not signed, so there is no way to tell who made it.', sure = false;
+  if (outer.sig) { try { const v = await PK.verify(outer.sig, await PK.shaHex(new TextEncoder().encode(outer.item)), 'item'), w = whoIs(v.keys); if (!v.ok || !S.keys || !S.keys.me || o.to !== S.keys.me.keys) from = 'Its signature does not match, so do not trust who it says it is from.'; else if (w.known) { from = 'From ' + w.text + ', confirmed by their signature.'; sure = true; } else from = 'Signed by a key that is not in your list. Its fingerprint is ' + await PK.fingerprint(v.keys) + '.'; } catch (e) { from = 'Its signature could not be checked.'; } }
+  const now = Date.now(), n = { id: VN.uuid(), title: str(o.title, 500), body: str(o.body, 2000000), folder: '', tags: (Array.isArray(o.tags) ? o.tags : []).map(t => str(t, 60)).filter(Boolean).slice(0, 50), fields: [], atts: [], created: now, updated: now, trashedAt: null };
+  const type = Object.hasOwn(TYPES, str(o.type, 20)) ? o.type : null; if (type) n.type = type;
+  for (const f of (Array.isArray(o.fields) ? o.fields : []).slice(0, 200)) if (f && typeof f === 'object') { const known = type && TYPES[type].fields.find(x => x[0] === f.key); n.fields.push({ label: str(f.label, 200), value: str(f.value, 100000), ...(known ? { key: known[0] } : {}), ...(f.kind === 'totp' ? { kind: 'totp' } : {}), ...(f.open === true ? { open: true } : {}) }); }
+  if (type) setType(n, type);
+  const files = []; for (const [i, a] of (Array.isArray(o.atts) ? o.atts : []).slice(0, 200).entries()) { const u8 = got.get('files/' + i); if (!u8 || !a || await PK.shaHex(u8) !== a.sha) return toast('A file in that shared item is missing or damaged, so nothing was added.'); files.push({ u8, name: str(a.name, 200).replace(/[\x00-\x1f/\\]/g, '_') || 'file', mime: /^[\w.+-]+\/[\w.+-]+$/.test(a.mime) ? a.mime : 'application/octet-stream' }); }
+  const ok = await modal('Someone shared an item with you', close => h('div', { class: 'stack' }, h('div', {}, h('strong', { id: 'ri-title', style: 'overflow-wrap:anywhere', text: n.title || 'Untitled' }), h('div', { class: 'small muted', text: [type ? TYPES[type].name : 'Note', files.length && files.length + ' file' + (files.length === 1 ? '' : 's')].filter(Boolean).join(' · ') })),
+    h('p', { class: sure ? 'good' : 'warn', id: 'ri-from', text: from }), h('p', { class: 'small muted', text: 'Adding it puts your own copy in the vault "' + S.vault.name + '".' }), h('div', { class: 'row end' }, h('button', { class: 'btn', onclick: () => close() }, 'Do not add'), h('button', { class: 'btn primary', id: 'ri-add', onclick: () => close(true) }, 'Add to this vault'))));
+  if (!ok || !S.session) return;
+  try { for (const f of files) { const id = VN.uuid(); await sput({ id, type: 'blob', ref: n.id, ...(await VN.sealItem(S.session, id, 'blob', f.u8)) }); n.atts.push({ id, name: f.name, mime: f.mime, size: f.u8.length }); } Sync.stampParts(n, null, Sync.tick()); await persistNote(n); } catch (e) { return toast('It could not be stored. The device may be out of space.'); }
+  S.notes.set(n.id, n); queueSync(1500); S.filter = { kind: 'all' }; S.view = 'app'; render(); await openNote(n.id); toast('Added to your vault.');
+}
+const gather = got => ({ file: async meta => { const parts = []; return { write: async u8 => { parts.push(u8.slice()); }, close: async () => { got.set(meta.path, new Uint8Array(await new Blob(parts).arrayBuffer())); }, abort: async () => {} }; } });
 async function openKeyFile(file) {
   if (!S.session || !S.keys || !S.keys.me) return toast('This file was encrypted for a key. Open the vault that holds your key first, then try again.');
   await ensureKem(); const top = new Uint8Array(await file.slice(0, PK.HEAD2).arrayBuffer()), cut = PK.headLen(top);
   let pass; try { pass = await PK.openKey(top.subarray(0, cut), S.keys.me); } catch (e) { return toast(e.message); }
+  // a shared item goes into the vault, not into a folder; it is recognised by its first entry
+  if (file.size < 600 * 1048576) {
+    const got = new Map(), g = gather(got); let first = true, item = true; F.busy = true; fstatus('Opening…', 0, 0);
+    try { await Arc.open(readFile(file.slice(cut)), pass, { file: async m => { if (first) { first = false; if (m.path !== ITEM) { item = false; throw new Error('not an item'); } } return g.file(m); } }); }
+    catch (e) { if (!first && item) { F.busy = false; fstatus('', 0, 0); return toast('That shared item is damaged.'); } item = false; }
+    F.busy = false; fstatus('', 0, 0); if (item && got.has(ITEM)) return receiveItem(got);
+  }
   let sink; try { sink = await folderOut(); } catch (e) { return e && e.name === 'AbortError' ? undefined : toast('The browser would not open a folder chooser here.'); }
   let done = 0; F.busy = true; F.at = 'files'; F.result = null; renderFiles(); fstatus('Decrypting…', 0, file.size);
   try {
@@ -2864,10 +2925,11 @@ async function pkAct(what) {
       const m = st.text.replace(/\r/g, '').match(/-----VAULT NOTES MESSAGE-----([\s\S]*?)-----END VAULT NOTES MESSAGE-----/);
       if (!m) throw new Error('Paste the whole encrypted message first, including its first and last lines.');
       let bytes; try { bytes = VN.unb64(m[1].replace(/[^A-Za-z0-9+/=]/g, '')); } catch (e) { throw new Error('That message is damaged or incomplete.'); }
-      await ensureKem(); const cut = PK.headLen(bytes), pass = await PK.openKey(bytes.subarray(0, cut), S.keys.me), got = [];
-      try { await Arc.open((async function* () { yield bytes.subarray(cut); })(), pass, { file: async () => ({ write: async u8 => { got.push(u8); }, close: async () => {} }) }); }
+      await ensureKem(); const cut = PK.headLen(bytes), pass = await PK.openKey(bytes.subarray(0, cut), S.keys.me), got = new Map();
+      try { await Arc.open((async function* () { yield bytes.subarray(cut); })(), pass, gather(got)); }
       catch (e) { throw new Error('That message is damaged or incomplete.'); }
-      st.out = { title: 'Decrypted message', text: await new Blob(got).text(), note: 'Encryption alone does not show who sent this. If that matters, ask them to sign it.' }; st.text = '';
+      if (got.has(ITEM)) { st.text = ''; return receiveItem(got); }
+      st.out = { title: 'Decrypted message', text: await new Blob([...got.values()]).text(), note: 'Encryption alone does not show who sent this. If that matters, ask them to sign it.' }; st.text = '';
     } else if (what === 'sign') {
       need(); st.out = { title: 'Signed text. Anyone can read it; your signature shows it is from you and unchanged.', text: await PK.signText(ks.me, st.text), mono: true }; st.text = '';
     } else if (what === 'verify') {

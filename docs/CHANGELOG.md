@@ -4,7 +4,14 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.36.0, with the relay switched on.
+**Release status:** the live web app is at 0.37.0, with the relay switched on.
+
+## 0.37.0 (31 Dec 2026) Share a copy of one item
+- Any saved item has a "Share a copy" button. It encrypts that one item for a person whose public key you have added, either as text to paste into a chat or email, or as a file, which can include the item's attachments.
+- Only that person can open it. They see what it is and who it is from, and choose whether to add it to their vault, where it becomes their own copy with the right type and fields.
+- If you have a key, the copy is signed, and the other person is told whether the signature is yours. A signed copy passed on to someone else does not count as addressed to them.
+- It is a copy as it is at that moment: later changes do not follow, its History and folder are not included, and it cannot be taken back. For things a family keeps using together, a shared vault is the better fit.
+- Both people need this version.
 
 ## 0.36.0 (31 Dec 2026) Logins, cards and other item types
 - The + button beside New note adds a Login, Card, Bank account, Identity document, Wi-Fi network or Software licence, each with the right fields. Secret ones are hidden until you press Show, and everything has a Copy button.

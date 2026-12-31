@@ -19,7 +19,7 @@ const PASS = 'lamp river cactus violin orbit mango', TITLE = 'Boiler service ZEB
 
   await page.goto(url);
   await page.waitForSelector('#new-vault');
-  assert((await page.textContent('body')).includes('v0.36.0'));
+  assert((await page.textContent('body')).includes('v0.37.0'));
   await shot('1-picker-empty');
 
   // create: a weak password, and a hint containing the password, are pointed out before going ahead
