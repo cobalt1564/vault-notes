@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.36.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.37.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -143,6 +143,8 @@ A registry of small utilities, none of which store or send anything.
 
 A note may have `type`: login, card, bank, id, wifi or licence. Its details are entries in the ordinary `fields` list with a fixed `key` (such as `user` or `pass`) and `open: true` where the value is shown plainly; `kind: 'totp'` marks the two-factor code. The type and the fields are parts for combining (all fields together as one). Search covers labels and `open` values only. Generated passwords are 20 characters from 69, by rejection sampling, with at least one of each class.
 
+**Sharing a copy.** A key-encrypted archive (message or `shared-item.vnpk`) whose first entry is `vault-notes-item.json`: `{item, sig}`, where `item` is a JSON string `{v, to, title, body, tags, type, fields, atts[{name, mime, size, sha}]}` and `sig` a signature of kind `item` over its SHA-256. `to` is the recipient's P-256 keys, so a copy cannot be passed on as if addressed to someone else. Attachments follow as `files/<n>` and are checked against `sha`. The receiver takes only known shapes with length limits and gives the item and files new ids.
+
 ## Two-factor codes
 
 A sensitive field with `kind: 'totp'` holds a base32 setup key or an otpauth:// link. Codes follow RFC 6238 (HMAC via Web Crypto; 6 to 8 digits; SHA-1, SHA-256 or SHA-512; period 5 to 300 seconds) and are recomputed each second while visible.
@@ -160,7 +162,7 @@ Browser limits: Chrome and Safari allow a site up to about 60% of the disk; Fire
 
 ## Tests
 
-Twenty-three suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; vault sync by short code and between remembered devices, including a device that lacks the key; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; devices finding each other and connecting through a simulated Dropbox; the relay service against a stand-in store; short codes and remembered devices through the relay in real browsers; the quantum-resistant layer on direct links, including tampering and an older version at the other end; the recovery code in real browsers; photos cleaned as they are added, choosing between versions, and item types; the main screens at phone size (nothing clipped or wider than the screen, no text box under 16px); the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
+Twenty-three suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; vault sync by short code and between remembered devices, including a device that lacks the key; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files, signatures and copies of items in real browsers; devices finding each other and connecting through a simulated Dropbox; the relay service against a stand-in store; short codes and remembered devices through the relay in real browsers; the quantum-resistant layer on direct links, including tampering and an older version at the other end; the recovery code in real browsers; photos cleaned as they are added, choosing between versions, and item types; the main screens at phone size (nothing clipped or wider than the screen, no text box under 16px); the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
 
 ## Not built yet
 
