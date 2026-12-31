@@ -4,7 +4,15 @@ Every change gets a version number (shown on the app's first screen and in Setti
 
 Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.com/cobalt1564/vault-notes
 
-**Release status:** the live web app is at 0.31.0, with the relay switched on.
+**Release status:** the live web app is at 0.32.0, with the relay switched on.
+
+## 0.32.0 (31 Dec 2026) Recovery code
+- A vault can have a recovery code: 30 characters, made in Settings under Recovery and backup. It opens the vault without the passphrase or Secret Key, for when either is lost. Off unless you make one.
+- Using it sets a new passphrase before the vault opens. If the device does not hold the Secret Key, the vault also gets a new one.
+- The code can be printed, or split between people with the existing splitter so that, for example, any 2 of 3 must come together.
+- It can be replaced or turned off at any time, and that carries to other devices when they sync. Backup packages made while a code was on can still be opened with that code.
+- **Fixed:** two devices connected by a code occasionally did not remember each other, because a message sent in the first moments was lost. It is now repeated until answered.
+- Every device needs this version to use a code. Older versions ignore it.
 
 ## 0.31.0 (30 Dec 2026) Wrong clocks
 - **Fixed:** a device with a wrong clock could win clashes it should have lost, and passed its wrong time on to the other devices it synced with.

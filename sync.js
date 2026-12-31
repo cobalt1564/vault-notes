@@ -55,6 +55,7 @@ const Sync = (() => {
       if (!(m.mt > lim)) continue;
       const r = await ctx.store.get(m.id); if (r) { await put(ctx, r); n++; }
     }
+    if (ctx.vault.rec && ctx.vault.rec.mt > lim) { ctx.vault.rec = await VN.recSign(ctx.session, ctx.vault.rec, tick(), ctx.device); await ctx.saveVault(); n++; }
     if (ctx.vault.meta && ctx.vault.meta.mt > lim) { await touchMeta(ctx); n++; }
     return n;
   }
@@ -128,6 +129,8 @@ const Sync = (() => {
         stats.metaChanged = true; await ctx.saveVault();
       } else stats.rejected++;
     }
+    // the recovery code's lock has its own stamp, so older versions of the app that do not know it cannot disturb it
+    if (rmeta && rmeta.rec && (!vault.rec || newer(rmeta.rec, vault.rec)) && await VN.recVerify(session, rmeta.rec)) { vault.rec = rmeta.rec; stats.metaChanged = true; await ctx.saveVault(); }
     return stats;
   }
   async function recordBase(ctx, baseKey) {
@@ -198,7 +201,8 @@ const Sync = (() => {
       for (const r of fresh) { batch.push(r); size += r.ct.length; if (size > SEG_BYTES) await flush(); }
       await flush();
 
-      const metaSame = !!(index && index.meta && vault.meta) && index.meta.mt === vault.meta.mt && String(index.meta.dv) === String(vault.meta.dv);
+      const metaSame = !!(index && index.meta && vault.meta) && index.meta.mt === vault.meta.mt && String(index.meta.dv) === String(vault.meta.dv)
+        && (!vault.rec || (!!index.meta.rec && index.meta.rec.mt === vault.rec.mt && String(index.meta.rec.dv) === String(vault.rec.dv)));
       if (index && !pushed && metaSame) { await recordBase(ctx, baseKey); return stats; }
       const next = { format: 'vaultnotes-sync', v: 1, vaultId: vault.id, meta: VN.metaOut(vault), items: out };
       if (!(await remote.writeIndex(next, rev))) continue;            // another device wrote first: merge again

@@ -149,6 +149,15 @@ const fails = async (p, label) => { let ok = false; try { await p; } catch (e) {
   assert.throws(() => VN.readPackage('{"format":"x"}'));
   assert.throws(() => VN.readPackage('not json'));
 
+  // recovery code
+  { const code = await VN.recMake(); assert(/^R1(-[0-9A-HJKMNP-TV-Z]{5}){6}$/.test(code), code); assert.notStrictEqual(code, await VN.recMake());
+    const v = { ...vault, rec: await VN.recSet(session, code, 5, 'dev') }; assert(await VN.recVerify(session, v.rec));
+    for (const t of [code, code.toLowerCase().replace(/-/g, ' '), code.slice(3), 'Vault Notes vault "X"\nRecovery code: ' + code + '\n', 'VAULT NOTES RECOVERY CODE\nMade: today\nRecovery code:  ' + code + '\n\nWHAT THIS IS', code.slice(3).replace(/0/g, 'O').replace(/1/g, 'l')]) assert(Buffer.from((await VN.recOpen(v, t)).mk).equals(Buffer.from(session.mk)), t);
+    const bad = async (t, re) => { let m = ''; try { await VN.recOpen(v, t); } catch (e) { m = e.message; } assert(re.test(m), t + ' -> ' + m); };
+    const typo = code.slice(0, 5) + (code[5] === 'A' ? 'B' : 'A') + code.slice(6); await bad(typo, /typing mistake/); await bad(await VN.recMake(), /not the recovery code/); await bad('', /30 letters/); await bad(code.slice(0, -1), /30 letters/);
+    const [p] = VN.readPackage(VN.makePackage([VN.packVault(v, [])])); assert(Buffer.from((await VN.recOpen(p.vault, code)).mk).equals(Buffer.from(session.mk)), 'survives a package');
+    assert(!(await VN.recVerify(session, { ...v.rec, mt: 6 }))); const off = await VN.recSet(session, null, 7, 'dev'); assert(await VN.recVerify(session, off)); await assert.rejects(VN.recOpen({ ...v, rec: off }, code), /no recovery code/); }
+
   VN.closeSession(session);
   assert(session.mk.every(b => b === 0), 'master key wiped on lock');
   console.log('ALL CORE TESTS PASSED');

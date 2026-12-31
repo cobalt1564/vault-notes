@@ -155,6 +155,14 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   assert.strictEqual((await fresh.get('n1')).type, 'tomb');
   assert(await VN.verifyItem(A.ctx.session, await fresh.get('n4')), 'signatures survive export and import');
 
+  // a recovery code made on one device works on the others, and turning it off carries too
+  { const code = await VN.recMake(); A.vault.rec = await VN.recSet(A.ctx.session, code, Sync.tick(), 'aaaa'); await A.sync(remote); st = await B.sync(remote); assert.strictEqual(st.metaChanged, true); await VN.recOpen(B.vault, code);
+    const w0 = remote.files.get('index'); await A.sync(remote); await B.sync(remote); assert.strictEqual(remote.files.get('index'), w0, 'no needless writes');
+    // an older version writes the index without it: it is put back
+    const ix = JSON.parse(w0); delete ix.meta.rec; remote.files.set('index', JSON.stringify(ix)); await B.sync(remote); assert(JSON.parse(remote.files.get('index')).meta.rec); await VN.recOpen(B.vault, code);
+    const forged = JSON.parse(remote.files.get('index')); forged.meta.rec.mt += 1e6; remote.files.set('index', JSON.stringify(forged)); await A.sync(remote); await VN.recOpen(A.vault, code); assert.notStrictEqual(A.vault.rec.mt, forged.meta.rec.mt);
+    A.vault.rec = await VN.recSet(A.ctx.session, null, Sync.tick(), 'aaaa'); await A.sync(remote); await B.sync(remote); assert.strictEqual(B.vault.rec.box, null); }
+
   // 13. a device whose clock is a year fast
   const real = Date.now, YEAR = 365 * 864e5, load = () => { delete require.cache[require.resolve('./sync.js')]; return require('./sync.js'); };
   const v13 = await VN.createVault('Clocks', PASS, { iter: 1000 });

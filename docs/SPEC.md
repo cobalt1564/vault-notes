@@ -2,7 +2,7 @@
 
 Encrypted notes app. One self-contained HTML file that runs in a modern browser. No server and no account. Nothing leaves the device unless sync is switched on, and then only as ciphertext.
 
-Current version: **0.31.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
+Current version: **0.32.0** (see `CHANGELOG.md`). File format: **v1**. Package format: **2**. Files archive format: **1**.
 
 The app has four tabs: **Notes** (vaults), **Files** (encrypt, zip, open), **Send** (move files and text between devices), **Tools** (small utilities).
 
@@ -22,7 +22,7 @@ Live app: https://cobalt1564.github.io/vault-notes/ · Source: https://github.co
 | Key derivation | Argon2id (64 MiB, 3 passes) for new vaults; PBKDF2 vaults upgrade in place. |
 | Hint | Optional per vault, stored unencrypted, shown on the unlock screen. |
 | Unlock options | Passphrase; biometrics; biometrics + PIN; biometrics + passphrase. Per vault, per device. |
-| Recovery | Version history, 30-day trash, backup packages, automatic backup file. No passphrase reset exists. |
+| Recovery | Version history, 30-day trash, backup packages, automatic backup file. A vault can have an optional recovery code (off by default) that replaces a lost passphrase or Secret Key; without one, no reset exists. |
 | Sync | Optional per vault: Dropbox, device-to-device, or both. Off by default. |
 | Dropbox app key | Not kept in the repository. Entered once per device; printed on the recovery sheet; carried in packages. |
 | Credential changes | Passphrase and Secret Key can be changed while unlocked, behind warnings and confirmation. |
@@ -56,6 +56,8 @@ AES, HKDF, HMAC and PBKDF2 come from the browser's Web Crypto. Argon2id comes fr
 Changing the passphrase, Secret Key or derivation method re-encrypts only the master key.
 
 **Chosen Secret Key.** Shown and printed as typed (outer spaces trimmed). The device's readable storage holds only the derived 128-bit code; the typed words are kept beside it encrypted under `wrapKey`, so they can be shown again only while the vault is open. To derive key material the text is NFKC-normalised and put through Argon2id (64 MiB, 3 passes) with salt = first 16 bytes of SHA-256("vaultnotes/v1/chosen-sk/" + vault id). The first 16 bytes of the result take the place of the 128 random bits, so the vault format is unchanged. The stretching matters because the Secret Key otherwise enters only at the fast HKDF step. Text starting with `V1` is always read as a generated key.
+
+**Recovery code.** Optional. `R1-` and 30 Crockford base32 characters: 28 random (140 bits) and 2 that catch typing mistakes. `HKDF-SHA-512(code, 32-byte salt, "vaultnotes/v1/recovery/<vaultId>")` wraps MK with AES-256-GCM. The result (`rec`) sits beside the header in the vault record, sync data and packages, with its own HMAC-signed stamp; the newer stamp wins, and turning it off is a stamped empty record. Storage services can see whether a vault has one. Re-keying drops it.
 
 **Quantum resistance.** Vaults, packages, sync data and passphrase archives use only symmetric cryptography and hashing, for which no practical quantum attack is known. Personal keys and signatures (P-256) are not resistant, and the live device-to-device link depends on the browser's DTLS, which is not assumed to be.
 
@@ -150,7 +152,7 @@ Browser limits: Chrome and Safari allow a site up to about 60% of the disk; Fire
 
 ## Tests
 
-Twenty suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; vault sync by short code and between remembered devices, including a device that lacks the key; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; devices finding each other and connecting through a simulated Dropbox; the relay service against a stand-in store; short codes and remembered devices through the relay in real browsers; the main screens at phone size (nothing clipped or wider than the screen, no text box under 16px); the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
+Twenty-one suites: encryption core; sync engine with simulated devices; the Files archive format; zip support, cross-checked against the system zip tools and pyzipper; the app in headless Chrome; two browsers through a simulated Dropbox; three browsers syncing directly; vault sync by short code and between remembered devices, including a device that lacks the key; the automatic backup file; the Files and Send tabs in real browsers; secret splitting; photo detail removal, cross-checked with Pillow; the Tools tab, QR text transfer and two-factor codes in real browsers; public-key encryption and signing, cross-checked with Node's crypto; two people exchanging keys, messages, files and signatures in real browsers; devices finding each other and connecting through a simulated Dropbox; the relay service against a stand-in store; short codes and remembered devices through the relay in real browsers; the recovery code in real browsers; the main screens at phone size (nothing clipped or wider than the screen, no text box under 16px); the security-review fixes (policy enforcement, strength meter, doctored packages, lock clearing, Secret Key not kept, re-keying).
 
 ## Not built yet
 

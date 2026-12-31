@@ -204,7 +204,7 @@ html{touch-action:manipulation}
 </script>
 <script>
 'use strict';
-const APP_VERSION = '0.31.0';
+const APP_VERSION = '0.32.0';
 const SNAP_MS = 5 * 60e3, TRASH_DAYS = 30, MAX_VERSIONS = 50, MAX_FILE = 50 * 1024 * 1024, BIO_PASS_DAYS = 14;
 const COMMON = ['password', '123456', 'qwerty', 'letmein', 'iloveyou', 'welcome', 'admin', 'abc123'];
 
@@ -487,7 +487,7 @@ function recoverySheet(v) {
     'Secret Key:  ' + (S.sk || v.sk), v.skChosen ? '             (chosen by you: type it exactly, capitals and spaces included)' : null, '', v.hint ? 'Hint:        ' + v.hint : null, v.dropboxKey ? 'Dropbox app key: ' + v.dropboxKey + '   (needed to connect a new device to Dropbox sync)' : null, 'Passphrase:  ______________________________________', '             (write it by hand, or keep it somewhere separate)', '',
     'TO OPEN THIS VAULT ON A NEW DEVICE', '1. Open the Vault Notes app (a single HTML file) in any modern browser.',
     '2. Choose "Import package" and pick the backup file for this vault.', '3. Enter the Secret Key above and the passphrase.', '',
-    'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
+    v.rec && v.rec.box ? 'Without BOTH the Secret Key and the passphrase, only the vault\'s recovery code can open it.' : 'Nobody can recover this vault without BOTH the Secret Key and the passphrase.', 'Keep this sheet somewhere safe, away from the device.', '',
     'Technical: format v1, AES-256-GCM, key from ' + kdfLabel(v.header.kdf) + ' + HKDF with the Secret Key.'].filter(l => l !== null).join('\n');
 }
 
@@ -757,6 +757,42 @@ function viewRecovery() {
 function bioReady(v) {
   return !!v.bio && v.bio.mode !== 'bio+pass' && !S.usePass && Date.now() - (v.bio.lastPass || 0) < BIO_PASS_DAYS * 864e5;
 }
+// Opens a vault with its recovery code. The code is for getting back in, so a new passphrase is set before the vault opens.
+async function recoverVault(v) {
+  const session = await modal('Use a recovery code', close => {
+    const i = h('textarea', { id: 'rec-in', class: 'mono', rows: 3, placeholder: 'R1-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX', autocomplete: 'off', autocapitalize: 'characters', autocorrect: 'off', spellcheck: 'false' });
+    const go = h('button', { class: 'btn primary', type: 'submit', id: 'rec-go' }, 'Continue');
+    const f = h('form', { class: 'stack' }, h('label', {}, 'Recovery code for "' + v.name + '"', i), h('p', { class: 'small muted', text: 'If it was split between people, first put the pieces back together under Tools, "Split a secret", then paste the result here.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
+    f.addEventListener('submit', busy(go, 'Checking…', async () => close(await VN.recOpen(v, i.value))));
+    return f;
+  });
+  if (!session) return;
+  const keep = !!v.sk;
+  const np = await modal('Choose a new passphrase', close => {
+    const a = h('input', { id: 'rp-1', type: 'password', autocomplete: 'new-password' }), b2 = h('input', { id: 'rp-2', type: 'password', autocomplete: 'new-password' });
+    const go = h('button', { class: 'btn primary', type: 'submit', id: 'rp-go' }, 'Set it and open the vault'), gate = weakGate(go), line = meterLine('rp-meter', 'Strength on its own');
+    a.addEventListener('input', () => { gate.reset(); const s = strength(a.value); line.set(s.bits, s.label); });
+    return h('form', { class: 'stack', onsubmit: e => { e.preventDefault(); if (!a.value) return toast('Enter a password or passphrase.'); if (a.value !== b2.value) return toast('The two passwords do not match.');
+      if (gate.pass(a.value, strength(a.value).ok ? [] : ['That password is weak: anyone who gets into your device could guess it.'])) close(a.value); } },
+      h('p', { text: 'The code is right. The old passphrase stops working once you set a new one.' }), h('label', {}, 'New password or passphrase', a), line.el, h('label', {}, 'Type it again', b2), gate.note,
+      keep ? null : h('p', { class: 'small muted', text: 'This device does not hold the Secret Key, so the vault gets a new one, shown next.' }),
+      h('div', { class: 'row end' }, h('button', { class: 'btn', type: 'button', onclick: () => close() }, 'Cancel'), go));
+  }, { sticky: true });
+  if (!np) { VN.closeSession(session); return; }
+  try {
+    let sk = v.sk;
+    if (keep) v.header = await VN.changePassphrase(v, session, np);
+    else { const nk = await VN.changeSecretKey(v, session, np); v.header = nk.header; sk = nk.sk; delete v.skWords; if (!v.forgetSK) v.sk = sk; if (v.bio && v.bio.mode === 'bio+pass') delete v.bio; }
+    if (v.bio) v.bio.lastPass = Date.now();
+    S.askSK = false; await Store.putVault(v); await enterVault(v, session, sk); await touchMeta();
+  } catch (e) { return toast((e && e.message) || 'The vault could not be opened.'); }
+  await modal('You are back in', close => h('div', { class: 'stack' },
+    keep ? h('p', { text: 'The new passphrase is set. The Secret Key has not changed.' }) : [h('p', { text: 'The new passphrase is set, and this is the vault\'s new Secret Key. Save it now: you need it to open the vault on another device.' }), h('div', { class: 'sk', id: 'rec-newsk', text: S.sk }),
+      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => copyText(S.sk, 'Secret Key copied') }, 'Copy key'), h('button', { class: 'btn', type: 'button', onclick: () => saveFile('vault-notes-recovery-' + slug(v.name) + '.txt', new Blob([recoverySheet(v)], { type: 'text/plain' })) }, 'Save recovery sheet'))],
+    h('p', { class: 'small muted', text: 'Your other devices need the new passphrase' + (keep ? '' : ' and Secret Key') + ' after they next sync. The recovery code you used still works. If others have seen it, replace it in Settings.' }),
+    h('div', { class: 'row end' }, h('button', { class: 'btn primary', id: 'rec-in-done', onclick: () => close() }, 'Done'))), { sticky: !keep });
+}
 function viewUnlock() {
   const v = S.vault, strict = !!v.bio && v.bio.mode === 'bio+pass';
   const back = h('button', { class: 'btn', type: 'button', onclick: () => { if (S.pendingPeer) { S.pendingPeer.link.close(); S.pendingPeer = null; } S.pendingDbx = null; S.vault = null; S.askSK = false; S.usePass = false; S.view = 'picker'; render(); } }, 'Back');
@@ -795,7 +831,8 @@ function viewUnlock() {
     strict && !sk && h('p', { class: 'small muted', text: 'After the passphrase, your device will ask for your face, fingerprint or screen lock.' }),
     h('div', { class: 'row end' }, back, btn),
     !sk && h('p', { class: 'small muted' }, strict ? 'Biometrics not working? ' : 'Restored a backup made with a different Secret Key? ',
-      h('button', { class: 'link', type: 'button', id: 'ul-othersk', onclick: () => { S.askSK = true; render(); } }, strict ? 'Enter the Secret Key instead' : 'Enter that key')));
+      h('button', { class: 'link', type: 'button', id: 'ul-othersk', onclick: () => { S.askSK = true; render(); } }, strict ? 'Enter the Secret Key instead' : 'Enter that key')),
+    v.rec && v.rec.box ? h('p', { class: 'small muted' }, 'Forgotten the passphrase or lost the Secret Key? ', h('button', { class: 'link', type: 'button', id: 'ul-rec', onclick: () => recoverVault(v) }, 'Use a recovery code')) : null);
   form.addEventListener('submit', busy(btn, 'Unlocking…', async () => {
     let skStr = sk ? sk.value : v.sk;
     if (!sk && strict) skStr = await VN.bioUnwrapSK(v.id, v.bio.skBox, await Bio.prf(v.bio, S.bioPick));
@@ -1164,6 +1201,8 @@ async function openSettings() {
         h('div', { class: 'row' }, b('peer', 'Sync with another device'), allPeers().length ? b('peerauto', vsOn() ? 'Stop syncing by itself' : 'Sync by itself with my devices') : null)),
       h('h3', { text: 'Recovery and backup' }),
       h('div', { class: 'row' }, b('sk', 'Show Secret Key'), b('newsk', 'Change Secret Key'), b('forgetsk', v.forgetSK ? 'Keep the Secret Key on this device again' : 'Do not keep the Secret Key on this device'), b('split', 'Split the Secret Key into pieces'), b('export', 'Export backup package')),
+      h('p', { class: 'small muted', id: 'rec-state', text: v.rec && v.rec.box ? 'Recovery code: on, made ' + fmtDate(v.rec.mt) + '. It opens this vault without the passphrase or Secret Key.' : 'Recovery code: off. It is a printed code that opens this vault if you forget the passphrase or lose the Secret Key.' }),
+      h('div', { class: 'row' }, b('rec', v.rec && v.rec.box ? 'Replace the recovery code' : 'Make a recovery code'), v.rec && v.rec.box ? b('recoff', 'Turn it off') : null),
       !Backup.supported() ? h('p', { class: 'small muted', id: 'set-abstate', text: 'Keeping a backup file up to date automatically needs Chrome or Edge on a computer. On this device, use Export.' })
         : v.autoBackup ? h('div', { class: 'stack', style: 'gap:.4rem' },
             h('p', { class: 'small ' + (v.autoBackup.err || v.autoBackup.need ? 'bad' : 'muted'), id: 'set-abstate', text: 'Automatic backup file "' + v.autoBackup.file + '" in the folder "' + v.autoBackup.dir.name + '". ' +
@@ -1194,7 +1233,7 @@ async function openSettings() {
   if (act === 'pass') {
     if (!await warnBox('Change the passphrase?', [
       'The current passphrase stops opening this vault on this device as soon as you confirm.',
-      'There is no reset. If you forget the new passphrase, the notes cannot be recovered by anyone.',
+      v.rec && v.rec.box ? 'If you forget the new passphrase, only your recovery code can get you back in.' : 'There is no reset. If you forget the new passphrase, the notes cannot be recovered by anyone, unless you make a recovery code first.',
       'Backup packages you saved earlier still open with the old passphrase, so keep a record of it or replace those backups.',
       'Other devices keep using the old passphrase until you import a fresh package there.'], 'Continue')) return;
     const cur = await verifyPassphrase('Current passphrase'); if (!cur) return;
@@ -1214,6 +1253,34 @@ async function openSettings() {
     if (!np) return;
     v.header = await VN.changePassphrase({ ...v, sk: S.skKey }, S.session, np); await Store.putVault(v); await touchMeta();
     return toast('Passphrase changed. Export a fresh backup package now.');
+  }
+  if (act === 'recoff') {
+    if (!await confirmBox('Turn off the recovery code?', 'The code stops opening this vault here, and on your other devices once they sync. Backup packages made while it was on can still be opened with it, so replace those if someone else may have the code.', 'Turn it off', true)) return openSettings();
+    v.rec = await VN.recSet(S.session, null, Sync.tick(), DEVICE); await Store.putVault(v); changed(); queueSync(500); toast('Recovery code turned off.'); return openSettings();
+  }
+  if (act === 'rec') {
+    const had = v.rec && v.rec.box;
+    if (!await warnBox(had ? 'Replace the recovery code?' : 'Make a recovery code?', [
+      'Anyone who has this code and a copy of the vault (this device, a backup file, or your Dropbox) can open it. They need neither the passphrase nor the Secret Key.',
+      'Keep it on paper, away from your devices, or split it so that several people have to come together.',
+      had ? 'The code you have now stops working here, and on your other devices once they sync. Older backup packages still open with it.' : 'It is shown once. The app cannot show it again, but you can replace or turn it off at any time.'], 'Continue')) return;
+    if (!await verifyPassphrase('Confirm it is you', 'Enter the passphrase to make a recovery code.')) return;
+    const code = await VN.recMake(); v.rec = await VN.recSet(S.session, code, Sync.tick(), DEVICE); await Store.putVault(v); changed(); queueSync(500);
+    const sheet = ['VAULT NOTES RECOVERY CODE', '=========================', '', 'Vault name:     ' + v.name, 'Made:           ' + new Date().toDateString(), '', 'Recovery code:  ' + code, '',
+      'WHAT THIS IS', 'This code opens the vault without its passphrase or Secret Key. Whoever holds it, and a', 'copy of the vault, can read everything in it. Keep it as safe as the vault itself.', '',
+      'TO USE IT', '1. Open the Vault Notes app: ' + (location.protocol === 'https:' ? location.origin + location.pathname : 'the HTML file, in any modern browser'), '2. Open the vault, or bring it in from a backup package, Dropbox or another device.', '3. On the unlock screen choose "Use a recovery code" and type the code above.', '4. Choose a new passphrase when asked.', '',
+      'Replacing or turning off the code in the vault\'s settings makes this sheet useless for', 'the vault as it is from then on, but not for backup packages saved before that.'].join('\n');
+    const next = await modal('Recovery code for "' + v.name + '"', close => h('div', { class: 'stack' }, h('div', { class: 'sk', id: 'rec-val', text: code }),
+      h('div', { class: 'notice', text: 'Save this now. It is not shown again.' }),
+      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => copyText(code, 'Recovery code copied') }, 'Copy code'),
+        h('button', { class: 'btn', type: 'button', id: 'rec-save', onclick: () => saveFile('vault-notes-recovery-code-' + slug(v.name) + '.txt', new Blob([sheet], { type: 'text/plain' })) }, 'Save a sheet to print'),
+        h('button', { class: 'btn', type: 'button', id: 'rec-split', onclick: () => close('split') }, 'Split it between people')),
+      h('p', { class: 'small muted', text: 'Splitting makes pieces for several people, where a number you choose (such as any 2 of 3) must come together. One piece alone is useless.' }),
+      h('label', { class: 'check', for: 'rec-ok' }, h('input', { type: 'checkbox', id: 'rec-ok', onchange: e => { $('#rec-done').disabled = !e.target.checked; } }), 'I have saved the code somewhere other than this device.'),
+      h('div', { class: 'row end' }, h('button', { class: 'btn primary', id: 'rec-done', disabled: true, onclick: () => close() }, 'Done'))), { sticky: true });
+    if (next !== 'split') return;
+    T.ks = { ...T.ks, secret: 'Vault Notes vault "' + v.name + '"\nRecovery code: ' + code, pieces: null, result: null }; T.tool = 'split'; S.view = 'tools'; render();
+    return toast('The recovery code is in the box. Choose how many pieces, then split. The vault stays open.');
   }
   if (act === 'split') {
     if (!await verifyPassphrase('Confirm it is you', 'Enter the passphrase to split this vault\'s Secret Key into pieces.')) return;
@@ -2112,7 +2179,7 @@ function rlGreet(link) {
   if (link.viaVault) return;             // found through a vault: it stays that vault's device
   const known = Rl.peers.find(p => p.id === link.peer);
   if (known) { if (link.peerName && known.name !== link.peerName) { known.name = link.peerName; rlSave(); } return; }
-  if (ME < link.peer) { link.pairing = VN.b64(VN.rand(32)); link.send({ t: 'x-pair', secret: link.pairing }).catch(() => {}); }
+  if (ME < link.peer && !link.pairing) { link.pairing = VN.b64(VN.rand(32)); link.send({ t: 'x-pair', secret: link.pairing }).catch(() => {}); }
 }
 function rlRemember(link, secret) {
   if (!RELAY || !link.peer || !link.verified || link.viaVault || Rl.peers.some(p => p.id === link.peer)) return false;
@@ -2174,7 +2241,7 @@ const vsOn = () => !!(RELAY && S.session && S.vault && !(S.vault.settings && S.v
 const vsWho = () => ({ id: ME, name: meetName(), known: id => (allPeers().find(p => p.id === id) || {}).secret || '' });
 const vsLabel = (vid, kind, id) => 'vault|' + vid + '|' + kind + '|' + id;
 async function vsMark() {
-  const v = S.vault, state = (await Store.manifest(v.id)).map(m => m.id + ':' + m.mt + ':' + m.dv).sort().join('|') + '#' + (v.meta ? v.meta.mt + ':' + v.meta.dv : '');
+  const v = S.vault, state = (await Store.manifest(v.id)).map(m => m.id + ':' + m.mt + ':' + m.dv).sort().join('|') + '#' + (v.meta ? v.meta.mt + ':' + v.meta.dv : '') + (v.rec ? '#' + v.rec.mt + ':' + v.rec.dv : '');
   return VN.b64(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(state)))).slice(0, 22);
 }
 // called after a sync in which the other device proved it holds this vault
@@ -2312,6 +2379,11 @@ function adoptLink(link) {
     renderFiles();
   });
   link.send({ t: 'x-hello', proto: 1, id: ME, name: meetName() }).catch(() => {});
+  // a greeting or a pairing message can be lost in the first moments of a connection, so both are repeated until they are answered
+  let tries = 0; const again = setInterval(() => {
+    if (F.link !== link || !link.open || ++tries > 8 || (link.peer && !link.pairing)) return clearInterval(again);
+    if (!link.peer) link.send({ t: 'x-hello', proto: 1, id: ME, name: meetName(), ask: true }).catch(() => {}); else link.send({ t: 'x-pair', secret: link.pairing }).catch(() => {});
+  }, 2500);
   renderFiles(); toast('Connected' + (link.peerName ? ' to ' + link.peerName : '') + '. Either device can now send files to the other.');
 }
 // tell the other side this is deliberate, so it does not treat it as a fault or try to reconnect
@@ -2353,10 +2425,11 @@ async function onFilesMsg(m) {
     if (typeof m.id === 'string' && /^[a-z0-9]{6,40}$/.test(m.id) && m.id !== ME && !link.peer) { link.peer = m.id; F.lastPeer = m.id; }
     // the name the device gives for itself now wins over the one remembered from last time, so a rename carries across
     if (link.peer === m.id && typeof m.name === 'string' && m.name.trim()) link.peerName = m.name.replace(/[\x00-\x1f]/g, '').trim().slice(0, 40);
+    if (m.ask) link.send({ t: 'x-hello', proto: 1, id: ME, name: meetName() }).catch(() => {});
     if (link.peer === m.id) { rlGreet(link); resumeSoon(link); }
     return renderFiles();
   }
-  if (m.t === 'x-pair') { if (typeof m.secret === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(m.secret) && link.peer && ME > link.peer && rlRemember(link, m.secret)) link.send({ t: 'x-pair-ok' }).catch(() => {}); return renderFiles(); }
+  if (m.t === 'x-pair') { if (typeof m.secret === 'string' && /^[A-Za-z0-9+/]{43}=$/.test(m.secret) && link.peer && ME > link.peer && (rlRemember(link, m.secret) || Rl.peers.some(p => p.id === link.peer && p.secret === m.secret))) link.send({ t: 'x-pair-ok' }).catch(() => {}); return renderFiles(); }
   if (m.t === 'x-pair-ok') { if (link.pairing) { rlRemember(link, link.pairing); link.pairing = null; } return renderFiles(); }
   if (m.t === 'x-text') {
     if (typeof m.text !== 'string' || m.text.length > 1000000) return;

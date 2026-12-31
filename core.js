@@ -163,6 +163,44 @@ const VN = (() => {
   }
   function closeSession(session) { if (session && session.mk) session.mk.fill(0); }
 
+  // ---- recovery code: a second, separate lock on the master key, for when the passphrase or Secret Key is lost ----
+  // 28 random characters (140 bits) and two that catch typing slips. It is random, so it needs no slow stretching.
+  // It lives beside the vault header with its own signed stamp, so it can be added, replaced or removed without touching anything else.
+  const recCheck = async body => { const h = new Uint8Array(await subtle.digest('SHA-256', enc.encode('vaultnotes/v1/recovery-check/' + body))); return B32[h[0] & 31] + B32[h[1] & 31]; };
+  async function recMake() {
+    const body = [...rand(28)].map(b => B32[b & 31]).join(''), all = body + await recCheck(body);
+    return 'R1-' + all.match(/.{5}/g).join('-');
+  }
+  // accepts the code alone, or a whole recovery sheet or rejoined text with the code somewhere in it
+  async function recRead(text) {
+    const s = String(text || '').toUpperCase(), m = /R1(?:[-\s]*[0-9A-Z]){30}(?![0-9A-Z])/.exec(s), raw = m ? m[0].slice(2) : s;
+    const c = raw.replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+    if (c.length !== 30) throw new Error('A recovery code starts with R1 and then has 30 letters and numbers.');
+    if (await recCheck(c.slice(0, 28)) !== c.slice(28)) throw new Error('That recovery code has a typing mistake in it somewhere.');
+    return c.slice(0, 28);
+  }
+  async function recKey(code, vaultId, salt) {
+    const hk = await subtle.importKey('raw', enc.encode(await recRead(code)), 'HKDF', false, ['deriveKey']);
+    return subtle.deriveKey({ name: 'HKDF', hash: 'SHA-512', salt, info: enc.encode('vaultnotes/v1/recovery/' + vaultId) }, hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  const recMsg = (id, r) => enc.encode(['rec', id, r.mt, r.dv, r.box ? b64(r.salt) + '|' + b64(r.box.iv) + '|' + b64(r.box.ct) : 'off'].join('|'));
+  // code null records that it was turned off, so other devices drop it too
+  async function recSet(session, code, mt, dv) {
+    const r = { mt, dv, box: null, salt: null };
+    if (code) { r.salt = rand(32); r.box = await gcmEnc(await recKey(code, session.vaultId, r.salt), session.mk, 'rec|' + session.vaultId); }
+    return recSign(session, r, mt, dv);
+  }
+  async function recSign(session, r, mt, dv) { const o = { ...r, mt, dv }; o.sig = new Uint8Array(await subtle.sign('HMAC', session.macKey, recMsg(session.vaultId, o))); return o; }
+  async function recVerify(session, r) { try { return !!(r && r.sig) && r.mt > 0 && await subtle.verify('HMAC', session.macKey, r.sig, recMsg(session.vaultId, r)); } catch (e) { return false; } }
+  async function recOpen(vault, code) {
+    if (!vault.rec || !vault.rec.box) throw new Error('This vault has no recovery code.');
+    const key = await recKey(code, vault.id, vault.rec.salt); let mk;
+    try { mk = await gcmDec(key, vault.rec.box, 'rec|' + vault.id); } catch (e) { throw new Error('That is not the recovery code for this vault. It may have been replaced since.'); }
+    return sessionFromMK(vault.id, mk);
+  }
+  const recOut = r => ({ mt: r.mt, dv: r.dv, sig: b64(r.sig), ...(r.box ? { salt: b64(r.salt), box: boxOut(r.box) } : {}) });
+  const recIn = o => { try { return o && o.mt > 0 ? { mt: o.mt, dv: String(o.dv), sig: unb64(o.sig), salt: o.box ? unb64(o.salt) : null, box: o.box ? boxIn(o.box) : null } : null; } catch (e) { return null; } };
+
   // ---- items ----
   const aadFor = (s, id, type) => s.vaultId + '|' + id + '|' + type;
   async function sealItem(session, id, type, bytes) {
@@ -252,8 +290,8 @@ const VN = (() => {
   async function verifyMeta(session, vault) {
     try { return !!(vault.meta && vault.meta.sig) && await subtle.verify('HMAC', session.macKey, vault.meta.sig, metaMsg(vault, vault.meta)); } catch (e) { return false; }
   }
-  const metaOut = v => ({ name: v.name, hint: v.hint || '', created: v.created, header: headerOut(v.header), mt: v.meta.mt, dv: v.meta.dv, sig: b64(v.meta.sig) });
-  const metaIn = (id, o) => ({ id, name: String(o.name || '').slice(0, 60), hint: String(o.hint || '').slice(0, 120), created: o.created, header: headerIn(o.header), meta: { mt: o.mt, dv: o.dv, sig: unb64(o.sig) } });
+  const metaOut = v => ({ name: v.name, hint: v.hint || '', created: v.created, header: headerOut(v.header), mt: v.meta.mt, dv: v.meta.dv, sig: b64(v.meta.sig), ...(v.rec ? { rec: recOut(v.rec) } : {}) });
+  const metaIn = (id, o) => ({ id, name: String(o.name || '').slice(0, 60), hint: String(o.hint || '').slice(0, 120), created: o.created, header: headerIn(o.header), meta: { mt: o.mt, dv: o.dv, sig: unb64(o.sig) }, ...(recIn(o.rec) ? { rec: recIn(o.rec) } : {}) });
   // a stable id for the copy kept when two devices changed the same note, so every device files it under the same id
   async function conflictId(noteId, mt, dv) {
     const hx = [...new Uint8Array(await subtle.digest('SHA-256', enc.encode('conflict|' + noteId + '|' + mt + '|' + dv)))].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -286,6 +324,7 @@ const VN = (() => {
   function packVault(vault, items) {
     const p = { id: vault.id, name: vault.name, created: vault.created, hint: vault.hint || '', header: headerOut(vault.header), items: items.map(r => itemOut(r)) };
     if (vault.meta && vault.meta.sig) p.meta = { mt: vault.meta.mt, dv: vault.meta.dv, sig: b64(vault.meta.sig) };
+    if (vault.rec) p.rec = recOut(vault.rec);
     if (vault.dropboxKey) p.dropboxKey = vault.dropboxKey;
     return p;
   }
@@ -301,13 +340,14 @@ const VN = (() => {
       vault: {
         id: v.id, name: v.name, created: v.created, hint: typeof v.hint === 'string' ? v.hint.slice(0, 120) : '', header: headerIn(v.header),
         ...(v.meta ? { meta: { mt: v.meta.mt, dv: v.meta.dv, sig: unb64(v.meta.sig) } } : {}),
+        ...(recIn(v.rec) ? { rec: recIn(v.rec) } : {}),
         ...(typeof v.dropboxKey === 'string' ? { dropboxKey: v.dropboxKey.replace(/[^a-z0-9]/gi, '').slice(0, 40) } : {}),
       },
       items: v.items.map(r => itemIn(r, v.id)),
     }));
   }
 
-  return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, skResolve, createVault, openVault, changePassphrase, changeSecretKey, closeSession,
+  return { KDF_ITER, PBKDF, ARGON, setArgon2, upgradeKdf, uuid, rand, b64, unb64, skEncode, skDecode, skResolve, createVault, openVault, changePassphrase, changeSecretKey, closeSession, recMake, recRead, recSet, recSign, recVerify, recOpen,
     sealItem, openItem, sealJSON, openJSON, pinWrap, pinUnwrap, bioWrapMK, bioUnwrapMK, bioWrapSK, bioUnwrapSK, packVault, makePackage, readPackage,
     stretch, defaultKdf, signItem, verifyItem, signMeta, verifyMeta, metaOut, metaIn, headerOut, conflictId, sealLocal, openLocal, itemOut, itemIn };
 })();
